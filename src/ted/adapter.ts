@@ -1,0 +1,124 @@
+import { z } from 'zod';
+import type { Tender } from '../tender.ts';
+import { mapTedNotice } from './map.ts';
+import { tedSearchResponseSchema } from './schema.ts';
+
+const endpoint = 'https://api.ted.europa.eu/v3/notices/search';
+const fields = [
+  'procedure-identifier',
+  'publication-number',
+  'publication-date',
+  'notice-identifier',
+  'notice-version',
+  'change-notice-version-identifier',
+  'change-reason-code',
+  'title-proc',
+  'buyer-name',
+  'buyer-country',
+  'classification-cpv',
+  'deadline-receipt-tender-date-lot',
+  'deadline-receipt-tender-time-lot',
+];
+const windowSchema = z.object({
+  from: z.iso.date(),
+  through: z.iso.date(),
+}).refine(({ from, through }) => from <= through, {
+  message: 'Startdatum måste vara före eller samma dag som slutdatum.',
+});
+
+export type TedHttpClient = (url: string, init: RequestInit) => Promise<Response>;
+
+export async function fetchTedNotices(
+  window: { from: string; through: string },
+  http: TedHttpClient = fetch,
+): Promise<Tender[]> {
+  const { from, through } = windowSchema.parse(window);
+  const start = from.replaceAll('-', '');
+  const end = through.replaceAll('-', '');
+  const query = `buyer-country = SWE AND (classification-cpv = 72* OR classification-cpv = 7934*) AND publication-date >= ${start} AND publication-date <= ${end}`;
+  const notices: Tender[] = [];
+  const seenTokens = new Set<string>();
+  const seenPublications = new Set<string>();
+  let token: string | undefined;
+  let expectedCount: number | undefined;
+
+  while (true) {
+    const signal = AbortSignal.timeout(30_000);
+    let response: Response;
+    try {
+      response = await http(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query,
+          fields,
+          scope: 'ALL',
+          paginationMode: 'ITERATION',
+          limit: 250,
+          ...(token === undefined ? {} : { iterationNextToken: token }),
+        }),
+        signal,
+      });
+    } catch (error) {
+      const timedOut = signal.aborted || (error instanceof Error && error.name === 'TimeoutError');
+      throw new Error(timedOut ? 'TED-anropet tog för lång tid.' : 'Nätverksfel vid TED-anrop.', { cause: error });
+    }
+
+    if (!response.ok) {
+      throw new Error(`TED-anropet misslyckades med HTTP ${response.status}.`);
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      const message = signal.aborted || (error instanceof Error && error.name === 'TimeoutError')
+        ? 'TED-svaret tog för lång tid.'
+        : error instanceof SyntaxError
+          ? 'TED-svaret innehåller ogiltig JSON.'
+          : 'Nätverksfel vid läsning av TED-svaret.';
+      throw new Error(message, { cause: error });
+    }
+
+    const parsed = tedSearchResponseSchema.safeParse(payload);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      const details = issue ? ` ${issue.path.join('.') || 'svar'}: ${issue.message}` : '';
+      throw new Error(`TED-svaret har ogiltigt format.${details}`, { cause: parsed.error });
+    }
+    const page = parsed.data;
+    if (page.timedOut) {
+      throw new Error('TED rapporterade timeout under sökningen.');
+    }
+    expectedCount ??= page.totalNoticeCount;
+    if (page.totalNoticeCount !== expectedCount) {
+      throw new Error('TED rapporterade olika totalantal under pagineringen.');
+    }
+
+    if (page.notices.length === 0) {
+      if (notices.length !== expectedCount) {
+        throw new Error(`TED-pagineringen avbröts: ${notices.length} av ${expectedCount} annonser hämtades.`);
+      }
+      return notices;
+    }
+
+    for (const notice of page.notices) {
+      if (seenPublications.has(notice['publication-number'])) {
+        throw new Error(`TED returnerade publikationsnummer ${notice['publication-number']} flera gånger.`);
+      }
+      seenPublications.add(notice['publication-number']);
+      notices.push(mapTedNotice(notice));
+    }
+    if (notices.length > expectedCount) {
+      throw new Error('TED returnerade fler annonser än det rapporterade totalantalet.');
+    }
+    if (!page.iterationNextToken) {
+      throw new Error('TED-svaret saknar token för nästa sida.');
+    }
+    if (seenTokens.has(page.iterationNextToken)) {
+      throw new Error('TED returnerade en upprepad pagineringstoken.');
+    }
+    seenTokens.add(page.iterationNextToken);
+    token = page.iterationNextToken;
+  }
+}

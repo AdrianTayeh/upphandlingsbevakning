@@ -18,3 +18,5 @@ Kommandot visar ännu endast det valda intervallet och avslutas med felkod 1 eft
 Resultaten från steg 2 finns i [verifieringen av TED Search API v3](docs/ted-api-v3.md).
 
 Steg 3 innehåller en gemensam `Tender`-typ, validering och mappning av TED-data samt filtrering av nya träffar. Om land eller CPV saknas blir filterresultatet `unknown` i stället för att annonsen tyst väljs bort. Datum och tider för anbudsfrister bevaras separat eftersom Search API inte har verifierats koppla arrayerna till respektive delupphandling.
+
+Steg 4 innehåller en TED-adapter som hämtar och validerar alla sidor för ett fryst datumintervall. Varje anrop har en tidsgräns på 30 sekunder; nätverksfel, API-fel och ofullständig paginering rapporteras som fel utan delresultat. Den är ännu inte kopplad till kommandot eller någon databas. Kompletterande sökning efter rättelser för redan kända procedurer är inte implementerad.
