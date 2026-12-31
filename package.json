@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "fetch": "node --env-file-if-exists=.env src/cli.ts",
+    "backfill:ted": "node --env-file-if-exists=.env src/backfill-ted.ts",
     "test": "vitest run src --exclude '**/*.integration.test.ts'",
     "test:db": "vitest run src/db/repository.integration.test.ts",
     "test:db:migrations": "vitest run src/db/migrations.integration.test.ts",

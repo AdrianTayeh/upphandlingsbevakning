@@ -20,12 +20,16 @@ const notice: Tender = {
   noticeVersion: 1,
   previousNoticeReference: null,
   changeReason: null,
+  formType: null,
+  noticeType: null,
   title: null,
   buyerNames: null,
   buyerCountries: ['SWE'],
   cpvCodes: ['72000000'],
   deadlineDates: ['2027-01-15Z'],
   deadlineTimes: null,
+  applicationDeadlineDates: null,
+  applicationDeadlineTimes: null,
   noticeLinks: null,
 };
 const emptyReport: MonitorReport = {

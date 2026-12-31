@@ -12,12 +12,16 @@ const fields = [
   'notice-version',
   'change-notice-version-identifier',
   'change-reason-code',
+  'form-type',
+  'notice-type',
   'title-proc',
   'buyer-name',
   'buyer-country',
   'classification-cpv',
   'deadline-receipt-tender-date-lot',
   'deadline-receipt-tender-time-lot',
+  'deadline-receipt-request-date-lot',
+  'deadline-receipt-request-time-lot',
 ];
 const windowSchema = z.object({
   from: z.iso.date(),
@@ -66,6 +70,32 @@ export async function fetchTedCorrections(
   for (let index = 0; index < unique.length; index += 50) {
     const batch = unique.slice(index, index + 50);
     notices.push(...await searchTed(`${field} IN (${batch.join(' ')}) AND ${dates}`, http));
+  }
+  return notices;
+}
+
+export async function fetchTedPublications(
+  publicationNumbers: string[],
+  http: TedHttpClient = fetch,
+): Promise<Tender[]> {
+  if (!publicationNumbers.every((number) => /^\d+-\d{4}$/.test(number))) {
+    throw new Error('Ogiltigt TED-publikationsnummer.');
+  }
+  const notices: Tender[] = [];
+  const unique = [...new Set(publicationNumbers)];
+  for (let index = 0; index < unique.length; index += 50) {
+    const batch = unique.slice(index, index + 50);
+    const requested = new Set(batch);
+    const found = await searchTed(`publication-number IN (${batch.join(' ')})`, http);
+    if (found.some((notice) => !requested.has(notice.publicationNumber))) {
+      throw new Error('TED returnerade en publikation som inte efterfrågades.');
+    }
+    const returned = new Set(found.map((notice) => notice.publicationNumber));
+    const missing = batch.filter((number) => !returned.has(number));
+    if (missing.length) {
+      throw new Error(`TED saknar efterfrågade publikationer: ${missing.join(', ')}`);
+    }
+    notices.push(...found);
   }
   return notices;
 }

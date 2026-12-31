@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchTedCorrections, fetchTedNotices, type TedHttpClient } from './adapter.ts';
+import { fetchTedCorrections, fetchTedNotices, fetchTedPublications, type TedHttpClient } from './adapter.ts';
 
 const publicationWindow = { from: '2026-11-01', through: '2026-11-30' };
 const notice = (number: string) => ({
@@ -32,6 +32,33 @@ describe('fetchTedCorrections', () => {
 });
 const page = (notices: unknown[], totalNoticeCount: number, iterationNextToken: string | null) =>
   Response.json({ notices, totalNoticeCount, timedOut: false, iterationNextToken });
+
+describe('fetchTedPublications', () => {
+  it('fetches exact publication numbers in batches and deduplicates inputs', async () => {
+    const numbers = Array.from({ length: 51 }, (_, index) => `${index + 1}-2026`);
+    const http = vi.fn<TedHttpClient>()
+      .mockResolvedValueOnce(page(numbers.slice(0, 50).map(notice), 50, 'next'))
+      .mockResolvedValueOnce(page([], 50, 'end'))
+      .mockResolvedValueOnce(page([notice('51-2026')], 1, 'next'))
+      .mockResolvedValueOnce(page([], 1, 'end'));
+    const result = await fetchTedPublications([...numbers, '1-2026'], http);
+    expect(result).toHaveLength(51);
+    expect(JSON.parse(String(http.mock.calls[0]?.[1].body)).query)
+      .toBe(`publication-number IN (${numbers.slice(0, 50).join(' ')})`);
+  });
+
+  it('rejects invalid numbers and missing or unexpected TED publications', async () => {
+    const invalid = vi.fn<TedHttpClient>();
+    await expect(fetchTedPublications(['1-2026) OR buyer-country = SWE'], invalid)).rejects.toThrow('Ogiltigt');
+    expect(invalid).not.toHaveBeenCalled();
+    const missing = vi.fn<TedHttpClient>().mockResolvedValueOnce(page([], 0, 'end'));
+    await expect(fetchTedPublications(['1-2026'], missing)).rejects.toThrow('1-2026');
+    const unexpected = vi.fn<TedHttpClient>()
+      .mockResolvedValueOnce(page([notice('2-2026')], 1, 'next'))
+      .mockResolvedValueOnce(page([], 1, 'end'));
+    await expect(fetchTedPublications(['1-2026'], unexpected)).rejects.toThrow('inte efterfrågades');
+  });
+});
 
 describe('fetchTedNotices', () => {
   it('fetches all pages with the frozen query and returns mapped tenders', async () => {
@@ -69,6 +96,10 @@ describe('fetchTedNotices', () => {
       expect(request.limit).toBe(250);
       expect(request.fields).toContain('procedure-identifier');
       expect(request.fields).toContain('deadline-receipt-tender-date-lot');
+      expect(request.fields).toContain('form-type');
+      expect(request.fields).toContain('notice-type');
+      expect(request.fields).toContain('deadline-receipt-request-date-lot');
+      expect(request.fields).toContain('deadline-receipt-request-time-lot');
     }
   });
 

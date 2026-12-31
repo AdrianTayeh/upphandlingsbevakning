@@ -15,12 +15,16 @@ function tender(overrides: Partial<Tender> = {}): Tender {
     noticeVersion: 1,
     previousNoticeReference: null,
     changeReason: null,
+    formType: null,
+    noticeType: null,
     title: { swe: 'Webbplatsupphandling' },
     buyerNames: { swe: ['Exempelkommun'] },
     buyerCountries: ['SWE'],
     cpvCodes: ['72000000'],
     deadlineDates: ['2027-01-15Z'],
     deadlineTimes: ['12:00:00Z'],
+    applicationDeadlineDates: null,
+    applicationDeadlineTimes: null,
     noticeLinks: null,
     ...overrides,
   };
@@ -119,6 +123,23 @@ describe('runMonitor', () => {
     const output = formatMonitorReport(report, new Date('2026-12-31T12:00:00Z'));
     expect(output).toContain('Fristdatum saknas; okopplade tider: 12:00:00Z');
     expect(output).toContain('Endast passerade frister: 2026-12-30');
+  });
+
+  it('shows an application deadline separately when a tender deadline is missing', async () => {
+    const report = await runMonitor(window, {
+      fetchNotices: async () => [tender({
+        deadlineDates: null,
+        deadlineTimes: null,
+        applicationDeadlineDates: ['2027-01-08Z'],
+        applicationDeadlineTimes: ['22:59:59Z'],
+      })],
+      withTransaction: (work) => work(async () => inserted),
+    });
+
+    const output = formatMonitorReport(report, new Date('2026-12-31T12:00:00Z'));
+    expect(output).toContain('Anbud: Frist saknas');
+    expect(output).toContain('Anbudsansökan: Närmsta fristdatum (tid ej säkert kopplad): 2027-01-08');
+    expect(output).not.toContain('fristdatum: 1');
   });
 
   it('does not save or report partial results when fetch fails', async () => {

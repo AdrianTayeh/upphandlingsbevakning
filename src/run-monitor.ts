@@ -35,6 +35,7 @@ const reviewLabels: Record<ManualReviewReason, string> = {
   'same-day-publication-number-tie': 'oavgjord samma-dagsordning',
   'deadline-field-missing': 'fristfält saknas i uppdatering',
   'deadline-removal-unverified': 'fristborttagning behöver verifieras',
+  'application-deadline-changed': 'ändrad ansökningsfrist behöver granskas',
   'notice-cancel-not-procedure-cancel': 'annonskod för avbrytning behöver granskas',
 };
 
@@ -179,11 +180,19 @@ export function formatMonitorReport(report: MonitorReport, now: Date): string {
   ];
 
   for (const entry of newEntries) {
+    const hasApplicationDeadline = Boolean(
+      entry.tender.applicationDeadlineDates?.length || entry.tender.applicationDeadlineTimes?.length,
+    );
     lines.push(
       `  NY: ${titleOf(entry.tender)}`,
       `    Köpare: ${buyerOf(entry.tender)}; procedur-ID: ${entry.tender.procedureId ?? 'saknas'}`,
-      `    ${formatDeadline(entry.tender.deadlineDates, entry.tender.deadlineTimes, today)}`,
+      `    ${hasApplicationDeadline ? 'Anbud: ' : ''}${formatDeadline(entry.tender.deadlineDates, entry.tender.deadlineTimes, today)}`,
     );
+    if (hasApplicationDeadline) {
+      lines.push(`    Anbudsansökan: ${formatDeadline(
+        entry.tender.applicationDeadlineDates, entry.tender.applicationDeadlineTimes, today,
+      )}`);
+    }
   }
 
   lines.push(`Ändrade frister: ${changedEntries.length}`);

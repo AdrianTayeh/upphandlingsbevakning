@@ -26,9 +26,13 @@ Steg 3 innehåller en gemensam `Tender`-typ, validering och mappning av TED-data
 
 TED-adaptern hämtar och validerar alla sidor för ett fryst datumintervall. Den söker också efter rättelser för kända och nyfunna procedur-ID:n och verifierbara publikationsreferenser, även om land eller CPV har ändrats. Kedjor följs vidare i intervallet; annonser kopplas aldrig ihop genom gissningar. Varje anrop har en tidsgräns på 30 sekunder; nätverksfel, API-fel, motstridiga data och ofullständig paginering rapporteras utan delresultat. Ett procedur-ID som inte kan användas säkert i TED-sökningen stoppar körningen för granskning.
 
+TED:s formulärtyp, annonstyp samt frister för anbudsansökan hämtas och sparas för nya publikationer. Ansökningsfrister visas separat från anbudsfrister; ändrade ansökningsfrister flaggas tills de kan hanteras som egna friständringshändelser. Annonstypen används ännu inte för att avgöra om en upphandling är öppen.
+
+För tidigare sparade TED-publikationer kompletterar `npm run backfill:ted` enbart saknade typ- och ansökningsfristfält från samma publikation. Det uppdaterar även motsvarande aktuella upphandlingsbild, skapar inga friständringshändelser och kan köras igen. Befintliga värden behålls; värden som skiljer sig från TED rapporteras och ger felkod 1. Kommandot redovisar antal per annonstyp och hur många publikationer som saknar både anbuds- och ansökningsfrist. Fel vid TED-hämtning avbryter utan databasskrivning.
+
 Rättelser utan procedur-ID och utan en sökbar koppling till en känd publikation kan fortfarande missas. En dags överlapp garanterar inte heller att en annons som TED tillgängliggör med längre fördröjning fångas; använd en längre `--resume --days N` för kontrollerad återhämtning. Antalet kompletterande API-anrop växer med historiken och TED:s hastighetsgränser kan påverka körningen.
 
-Steg 5 innehåller ett Postgres-schema och Drizzle-migreringar med TED:s procedur-ID som primär affärsidentitet. Saknade procedur-ID:n använder publikationsnumret som explicit reservidentitet. Publikationer sparas som immutabla snapshots.
+Steg 5 innehåller ett Postgres-schema och Drizzle-migreringar med TED:s procedur-ID som primär affärsidentitet. Saknade procedur-ID:n använder publikationsnumret som explicit reservidentitet. Publikationer sparas som snapshots; kompletteringskommandot ovan får endast lägga till saknade fält.
 
 Steg 6 sparar även `tenders.current_data`, den sammanslagna aktuella Tender-datan. Migreringen fyller kolumnen från den publikation som redan är markerad som aktuell. Äldre publikationer sparas som snapshots men ersätter inte aktuell data; nyare publiceringar uppdateras transaktionellt under radlås och saknade fält behåller kända värden. Samma dags publiceringar ordnas numeriskt efter publikationsnummer och flaggas för manuell granskning eftersom TED inte erbjuder ett verifierat generellt ordningsfält.
 

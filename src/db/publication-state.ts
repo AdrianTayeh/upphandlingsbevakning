@@ -6,6 +6,7 @@ export type ManualReviewReason =
   | 'same-day-publication-number-tie'
   | 'deadline-field-missing'
   | 'deadline-removal-unverified'
+  | 'application-deadline-changed'
   | 'notice-cancel-not-procedure-cancel';
 
 export type PublicationOrder =
@@ -103,6 +104,20 @@ export function mergePublicationState(
 
   const deadlineDates = mergeDeadlines(oldDates, incoming.deadlineDates, manualReview);
   const deadlineTimes = mergeDeadlines(oldTimes, incoming.deadlineTimes, manualReview);
+  const applicationDeadlineDates = mergeDeadlines(
+    current?.applicationDeadlineDates ?? null, incoming.applicationDeadlineDates, manualReview,
+  );
+  const applicationDeadlineTimes = mergeDeadlines(
+    current?.applicationDeadlineTimes ?? null, incoming.applicationDeadlineTimes, manualReview,
+  );
+  if (
+    current?.applicationDeadlineDates != null && applicationDeadlineDates !== null
+      && !sameSet(current.applicationDeadlineDates, applicationDeadlineDates)
+    || current?.applicationDeadlineTimes != null && applicationDeadlineTimes !== null
+      && !sameSet(current.applicationDeadlineTimes, applicationDeadlineTimes)
+  ) {
+    manualReview.add('application-deadline-changed');
+  }
   const deadlineChanged =
     oldDates !== null && deadlineDates !== null && !sameSet(oldDates, deadlineDates)
     || oldTimes !== null && deadlineTimes !== null && !sameSet(oldTimes, deadlineTimes);
@@ -118,12 +133,16 @@ export function mergePublicationState(
     noticeVersion: incoming.noticeVersion ?? current?.noticeVersion ?? null,
     previousNoticeReference: incoming.previousNoticeReference,
     changeReason: incoming.changeReason,
+    formType: incoming.formType,
+    noticeType: incoming.noticeType,
     title: incoming.title ?? current?.title ?? null,
     buyerNames: incoming.buyerNames ?? current?.buyerNames ?? null,
     buyerCountries: incoming.buyerCountries ?? current?.buyerCountries ?? null,
     cpvCodes: incoming.cpvCodes ?? current?.cpvCodes ?? null,
     deadlineDates,
     deadlineTimes,
+    applicationDeadlineDates,
+    applicationDeadlineTimes,
     noticeLinks: incoming.noticeLinks ?? current?.noticeLinks ?? null,
   };
 

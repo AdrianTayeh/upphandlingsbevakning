@@ -7,12 +7,16 @@ export interface Tender {
   noticeVersion: number | null;
   previousNoticeReference: string | null;
   changeReason: string | null;
+  formType: string | null;
+  noticeType: string | null;
   title: Record<string, string> | null;
   buyerNames: Record<string, string[]> | null;
   buyerCountries: string[] | null;
   cpvCodes: string[] | null;
   deadlineDates: string[] | null;
   deadlineTimes: string[] | null;
+  applicationDeadlineDates: string[] | null;
+  applicationDeadlineTimes: string[] | null;
   noticeLinks: Record<string, string> | null;
 }
 
@@ -29,7 +33,7 @@ export function incompleteTenderFields(tender: Tender): IncompleteTenderField[] 
   if (!tender.buyerNames || !Object.values(tender.buyerNames).some((names) => names.length > 0)) fields.push('buyer');
   if (!tender.buyerCountries?.length) fields.push('buyer-country');
   if (!tender.cpvCodes?.length) fields.push('cpv');
-  if (!tender.deadlineDates?.length) fields.push('deadline');
+  if (!tender.deadlineDates?.length && !tender.applicationDeadlineDates?.length) fields.push('deadline');
   return fields;
 }
 

@@ -19,12 +19,16 @@ function notice(number: string, overrides: Partial<Tender> = {}): Tender {
     noticeVersion: 1,
     previousNoticeReference: null,
     changeReason: null,
+    formType: null,
+    noticeType: null,
     title: { swe: 'Webbplats' },
     buyerNames: { swe: ['Kommun'] },
     buyerCountries: ['SWE'],
     cpvCodes: ['72000000'],
     deadlineDates: ['2027-01-15Z'],
     deadlineTimes: ['12:00:00Z'],
+    applicationDeadlineDates: null,
+    applicationDeadlineTimes: null,
     noticeLinks: null,
     ...overrides,
   };
@@ -121,6 +125,38 @@ describe('durable tender events', () => {
     expect(reversal?.payload.result).toMatchObject({
       deadlineChange: { previousDates: ['2027-01-20Z'], currentDates: ['2027-01-15Z'] },
     });
+  });
+
+  it('stores application deadlines and flags changes without treating them as missing', async () => {
+    const first = notice('910011', {
+      formType: 'competition',
+      noticeType: 'cn-standard',
+      deadlineDates: null,
+      deadlineTimes: null,
+      applicationDeadlineDates: ['2027-01-08Z'],
+      applicationDeadlineTimes: ['22:59:59Z'],
+    });
+    const updated = notice('910012', {
+      ...first,
+      publicationNumber: '910012-2026',
+      noticeId: '10000000-0000-4000-8000-000000910012',
+      publicationDate: '2026-12-02Z',
+      applicationDeadlineDates: ['2027-01-28Z'],
+    });
+    await saveTender(db, first);
+    await saveTender(db, updated);
+
+    const [stored] = await db.select().from(tenders)
+      .where(eq(tenders.procedureId, first.procedureId ?? ''));
+    expect(stored?.currentData).toMatchObject({
+      formType: 'competition',
+      noticeType: 'cn-standard',
+      applicationDeadlineDates: ['2027-01-28Z'],
+    });
+    const events = await db.select().from(tenderEvents)
+      .where(inArray(tenderEvents.publicationNumber, [first.publicationNumber, updated.publicationNumber]));
+    expect(events.some((event) => event.reviewReason === 'missing-deadline')).toBe(false);
+    expect(events.some((event) => event.reviewReason === 'application-deadline-changed')).toBe(true);
   });
 
   it('records unresolved identity and incomplete data as separate review events', async () => {

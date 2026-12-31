@@ -12,12 +12,16 @@ function tender(overrides: Partial<Tender>): Tender {
     noticeVersion: 1,
     previousNoticeReference: null,
     changeReason: null,
+    formType: null,
+    noticeType: null,
     title: { swe: 'Känd titel' },
     buyerNames: { swe: ['Känd köpare'] },
     buyerCountries: ['SWE'],
     cpvCodes: ['72000000'],
     deadlineDates: ['2027-01-10Z', '2027-01-20Z'],
     deadlineTimes: ['10:00:00Z'],
+    applicationDeadlineDates: null,
+    applicationDeadlineTimes: null,
     noticeLinks: { SWE: 'https://ted.europa.eu/en/notice/100001-2026' },
     ...overrides,
   };
@@ -110,6 +114,35 @@ describe('mergePublicationState', () => {
     expect(merged.deadlineChanged).toBe(false);
     expect(merged.manualReview).toContain('deadline-removal-unverified');
     expect(merged.manualReview).toContain('deadline-field-missing');
+  });
+
+  it('retains and flags missing application deadlines and does not inherit notice types', () => {
+    const current = tender({
+      formType: 'competition',
+      noticeType: 'cn-standard',
+      applicationDeadlineDates: ['2027-01-15Z'],
+      applicationDeadlineTimes: ['22:59:59Z'],
+    });
+    const merged = mergePublicationState(current, { dates: null, times: null }, tender({
+      formType: null,
+      noticeType: null,
+    }));
+
+    expect(merged.data.applicationDeadlineDates).toEqual(current.applicationDeadlineDates);
+    expect(merged.data.applicationDeadlineTimes).toEqual(current.applicationDeadlineTimes);
+    expect(merged.data.formType).toBeNull();
+    expect(merged.data.noticeType).toBeNull();
+    expect(merged.manualReview).toContain('deadline-field-missing');
+  });
+
+  it('flags changed application deadlines for review', () => {
+    const current = tender({ applicationDeadlineDates: ['2027-01-15Z'] });
+    const merged = mergePublicationState(current, { dates: null, times: null }, tender({
+      applicationDeadlineDates: ['2027-01-22Z'],
+    }));
+
+    expect(merged.data.applicationDeadlineDates).toEqual(['2027-01-22Z']);
+    expect(merged.manualReview).toContain('application-deadline-changed');
   });
 
   it.each(['cancel', 'cancel-intent'])('does not infer procedure cancellation from %s', (changeReason) => {
