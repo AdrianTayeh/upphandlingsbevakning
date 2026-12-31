@@ -1,0 +1,316 @@
+import { and, eq, isNull } from 'drizzle-orm';
+import type { Database } from './client.ts';
+import { publications, tenders } from './schema.ts';
+import type { Tender } from '../tender.ts';
+
+export type SaveTenderResult =
+  | { status: 'inserted'; tenderId: string; publicationId: string }
+  | { status: 'duplicate'; tenderId: string }
+  | { status: 'reference-linked'; tenderId: string; publicationId: string }
+  | { status: 'reference-unresolved'; tenderId: string; publicationId: string }
+  | { status: 'reference-conflict'; tenderId: string; publicationId: string }
+  | { status: 'identity-conflict'; publicationNumber: string; reason: string };
+
+class IdentityConflict extends Error {}
+
+function parseNoticeReference(reference: string): { noticeId: string; noticeVersion: number } | null {
+  const match = /^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})-([0-9]+)$/i.exec(reference);
+  if (!match?.[1] || !match[2]) return null;
+  const noticeVersion = Number(match[2]);
+  return Number.isSafeInteger(noticeVersion) && noticeVersion > 0
+    ? { noticeId: match[1], noticeVersion }
+    : null;
+}
+
+function isPostgresUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object'
+    && error !== null
+    && 'code' in error
+    && error.code === '23505';
+}
+
+async function findPublicationByNumber(
+  db: Pick<Database, 'select'>,
+  source: string,
+  publicationNumber: string,
+): Promise<{ id: string; tenderId: string; publicationNumber: string } | undefined> {
+  const rows = await db.select({
+    id: publications.id,
+    tenderId: publications.tenderId,
+    publicationNumber: publications.publicationNumber,
+  })
+    .from(publications)
+    .where(and(
+      eq(publications.source, source),
+      eq(publications.publicationNumber, publicationNumber),
+    ))
+    .limit(1);
+  return rows[0];
+}
+
+async function findReferenceTenderIds(
+  db: Pick<Database, 'select'>,
+  source: string,
+  reference: string,
+): Promise<string[]> {
+  const publication = await findPublicationByNumber(db, source, reference);
+  if (publication) return [publication.tenderId];
+
+  const parsed = parseNoticeReference(reference);
+  if (!parsed) return [];
+  const matches = await db.select({ tenderId: publications.tenderId })
+    .from(publications)
+    .where(and(
+      eq(publications.source, source),
+      eq(publications.noticeId, parsed.noticeId),
+      eq(publications.noticeVersion, parsed.noticeVersion),
+    ))
+    .limit(2);
+  return [...new Set(matches.map((match) => match.tenderId))];
+}
+
+async function addPublication(
+  db: Pick<Database, 'select' | 'insert'>,
+  tenderId: string,
+  tender: Tender,
+): Promise<{ publicationId: string; inserted: boolean }> {
+  const inserted = await db.insert(publications).values({
+    tenderId,
+    source: tender.source,
+    publicationNumber: tender.publicationNumber,
+    noticeId: tender.noticeId,
+    noticeVersion: tender.noticeVersion,
+    data: tender,
+  }).onConflictDoNothing().returning({ id: publications.id });
+
+  const row = inserted[0];
+  if (row) return { publicationId: row.id, inserted: true };
+
+  const conflicts = new Map<string, { id: string; tenderId: string; publicationNumber: string }>();
+  const byNumber = await findPublicationByNumber(db, tender.source, tender.publicationNumber);
+  if (byNumber) conflicts.set(byNumber.id, byNumber);
+
+  if (tender.noticeId !== null && tender.noticeVersion !== null) {
+    const byNotice = await db.select({
+      id: publications.id,
+      tenderId: publications.tenderId,
+      publicationNumber: publications.publicationNumber,
+    })
+      .from(publications)
+      .where(and(
+        eq(publications.source, tender.source),
+        eq(publications.noticeId, tender.noticeId),
+        eq(publications.noticeVersion, tender.noticeVersion),
+      ))
+      .limit(2);
+    for (const publication of byNotice) conflicts.set(publication.id, publication);
+  }
+
+  const existing = [...conflicts.values()];
+  if (
+    existing.length === 1
+    && existing[0]?.tenderId === tenderId
+    && existing[0].publicationNumber === tender.publicationNumber
+  ) {
+    return { publicationId: existing[0].id, inserted: false };
+  }
+  if (existing.length > 0) {
+    throw new IdentityConflict(
+      `Publikationen ${tender.publicationNumber} kolliderar med en annan publikationsidentitet eller tender.`,
+    );
+  }
+
+  throw new Error(`Unikhetskonflikt för ${tender.publicationNumber} saknade en motsvarande publikation.`);
+}
+
+async function existingPublicationResult(
+  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  tender: Tender,
+  existing: { id: string; tenderId: string },
+): Promise<SaveTenderResult> {
+  if (tender.procedureId === null) {
+    return { status: 'duplicate', tenderId: existing.tenderId };
+  }
+
+  const owners = await tx.select({
+    id: tenders.id,
+    procedureId: tenders.procedureId,
+    missingProcedureId: tenders.missingProcedureId,
+  })
+    .from(tenders)
+    .where(eq(tenders.id, existing.tenderId))
+    .limit(1);
+  const owner = owners[0];
+  if (!owner) throw new Error('Publikationen refererar till en saknad tender.');
+  if (owner.procedureId === tender.procedureId) {
+    return { status: 'duplicate', tenderId: owner.id };
+  }
+  if (owner.procedureId !== null || !owner.missingProcedureId) {
+    throw new IdentityConflict(
+      `Publikationen ${tender.publicationNumber} ägs redan av en annan proceduridentitet.`,
+    );
+  }
+
+  const procedureOwners = await tx.select({ id: tenders.id })
+    .from(tenders)
+    .where(and(
+      eq(tenders.source, tender.source),
+      eq(tenders.procedureId, tender.procedureId),
+    ))
+    .limit(1);
+  if (procedureOwners[0]) {
+    throw new IdentityConflict(
+      `Procedur-ID ${tender.procedureId} ägs redan av en annan tender; reservposten uppgraderas inte.`,
+    );
+  }
+
+  const promoted = await tx.update(tenders)
+    .set({ procedureId: tender.procedureId, missingProcedureId: false })
+    .where(and(eq(tenders.id, owner.id), isNull(tenders.procedureId)))
+    .returning({ id: tenders.id });
+  if (promoted[0]) return { status: 'duplicate', tenderId: promoted[0].id };
+
+  const currentOwner = await tx.select({ procedureId: tenders.procedureId })
+    .from(tenders)
+    .where(eq(tenders.id, owner.id))
+    .limit(1);
+  if (currentOwner[0]?.procedureId === tender.procedureId) {
+    return { status: 'duplicate', tenderId: owner.id };
+  }
+  throw new IdentityConflict(
+    `Reservposten för ${tender.publicationNumber} kunde inte säkert uppgraderas.`,
+  );
+}
+
+export async function saveTender(db: Database, tender: Tender): Promise<SaveTenderResult> {
+  try {
+    return await db.transaction(async (tx) => {
+      const byNumber = await findPublicationByNumber(tx, tender.source, tender.publicationNumber);
+      if (byNumber) return existingPublicationResult(tx, tender, byNumber);
+
+      if (tender.procedureId !== null) {
+        let found = await tx.select()
+          .from(tenders)
+          .where(and(
+            eq(tenders.source, tender.source),
+            eq(tenders.procedureId, tender.procedureId),
+          ))
+          .limit(1);
+
+        if (!found[0]) {
+          const inserted = await tx.insert(tenders).values({
+            source: tender.source,
+            procedureId: tender.procedureId,
+            missingProcedureId: false,
+            currentPublicationNumber: tender.publicationNumber,
+            currentPublicationDate: tender.publicationDate,
+            status: 'unknown',
+            previousDeadlineDates: tender.deadlineDates,
+            previousDeadlineTimes: tender.deadlineTimes,
+          }).onConflictDoNothing().returning();
+          found = inserted.length ? inserted : await tx.select()
+            .from(tenders)
+            .where(and(
+              eq(tenders.source, tender.source),
+              eq(tenders.procedureId, tender.procedureId),
+            ))
+            .limit(1);
+        }
+
+        const tenderRow = found[0];
+        if (!tenderRow) {
+          throw new IdentityConflict(
+            `Procedur-ID ${tender.procedureId} eller publikationsnummer ${tender.publicationNumber} kolliderar med en annan tender.`,
+          );
+        }
+        const publication = await addPublication(tx, tenderRow.id, tender);
+        if (!publication.inserted) return { status: 'duplicate', tenderId: tenderRow.id };
+        return { status: 'inserted', tenderId: tenderRow.id, publicationId: publication.publicationId };
+      }
+
+      let fallbackTenderId: string | null = null;
+      let referenceStatus: 'none' | 'linked' | 'unresolved' | 'conflict' = 'none';
+
+      if (tender.previousNoticeReference) {
+        const referencedTenderIds = await findReferenceTenderIds(
+          tx,
+          tender.source,
+          tender.previousNoticeReference,
+        );
+        if (referencedTenderIds.length === 1) {
+          fallbackTenderId = referencedTenderIds[0] ?? null;
+          referenceStatus = 'linked';
+        } else if (referencedTenderIds.length > 1) {
+          referenceStatus = 'conflict';
+        } else {
+          referenceStatus = 'unresolved';
+        }
+      }
+
+      if (!fallbackTenderId) {
+        const fallback = await tx.insert(tenders).values({
+          source: tender.source,
+          procedureId: null,
+          missingProcedureId: true,
+          currentPublicationNumber: tender.publicationNumber,
+          currentPublicationDate: tender.publicationDate,
+          status: 'unknown',
+          previousDeadlineDates: tender.deadlineDates,
+          previousDeadlineTimes: tender.deadlineTimes,
+        }).onConflictDoNothing().returning({ id: tenders.id });
+        if (fallback[0]) fallbackTenderId = fallback[0].id;
+        else {
+          const existingFallback = await tx.select({
+            id: tenders.id,
+            procedureId: tenders.procedureId,
+            missingProcedureId: tenders.missingProcedureId,
+          })
+            .from(tenders)
+            .where(and(
+              eq(tenders.source, tender.source),
+              eq(tenders.currentPublicationNumber, tender.publicationNumber),
+            ))
+            .limit(1);
+          const existing = existingFallback[0];
+          if (!existing || existing.procedureId !== null || !existing.missingProcedureId) {
+            throw new IdentityConflict(
+              `Publikationsnummer ${tender.publicationNumber} används redan av en annan tender.`,
+            );
+          }
+          fallbackTenderId = existing.id;
+        }
+      }
+      if (!fallbackTenderId) throw new Error('Reservidentiteten kunde inte skapas.');
+
+      const publication = await addPublication(tx, fallbackTenderId, tender);
+      if (!publication.inserted) return { status: 'duplicate', tenderId: fallbackTenderId };
+
+      if (referenceStatus === 'linked') {
+        return { status: 'reference-linked', tenderId: fallbackTenderId, publicationId: publication.publicationId };
+      }
+      if (referenceStatus === 'conflict') {
+        return { status: 'reference-conflict', tenderId: fallbackTenderId, publicationId: publication.publicationId };
+      }
+      if (referenceStatus === 'unresolved') {
+        return { status: 'reference-unresolved', tenderId: fallbackTenderId, publicationId: publication.publicationId };
+      }
+      return { status: 'inserted', tenderId: fallbackTenderId, publicationId: publication.publicationId };
+    });
+  } catch (error) {
+    if (error instanceof IdentityConflict) {
+      return {
+        status: 'identity-conflict',
+        publicationNumber: tender.publicationNumber,
+        reason: error.message,
+      };
+    }
+    if (isPostgresUniqueViolation(error)) {
+      return {
+        status: 'identity-conflict',
+        publicationNumber: tender.publicationNumber,
+        reason: 'En samtidig unikhetskonflikt gjorde identiteten osäker; transaktionen rullades tillbaka.',
+      };
+    }
+    throw error;
+  }
+}
