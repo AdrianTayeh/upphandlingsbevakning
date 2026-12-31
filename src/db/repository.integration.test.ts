@@ -1,16 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { and, eq, inArray } from 'drizzle-orm';
-import { createDatabase, databaseUrl, type Database } from './client.ts';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { createDatabase, type Database } from './client.ts';
 import { publications, tenders } from './schema.ts';
 import { saveTender } from './repository.ts';
+import { parseTestDatabaseUrl } from './test-database-url.ts';
 import type { Tender } from '../tender.ts';
 
-const testUrl = process.env.DATABASE_URL;
-if (!testUrl || !/(_test)(\?|$)/.test(testUrl)) {
-  throw new Error('test:db kräver DATABASE_URL som pekar på en separat *_test-databas.');
-}
-
-const { db, close } = createDatabase(databaseUrl(testUrl));
+const testDatabase = parseTestDatabaseUrl(process.env.DATABASE_URL);
+const { db, close } = createDatabase(testDatabase.url);
 const procedureIds = [
   'step5-new-procedure',
   'step5-repeat-procedure',
@@ -18,6 +15,11 @@ const procedureIds = [
   'step5-safe-reference-parent',
   'step5-safe-reference-child',
   'step5-concurrent-procedure',
+  'step5-conflicting-procedure',
+  'step5-promote-procedure',
+  'step5-promote-conflict-procedure',
+  'step5-reference-number-parent',
+  'step5-reference-race-parent',
 ];
 
 function tender(overrides: Partial<Tender>): Tender {
@@ -26,7 +28,7 @@ function tender(overrides: Partial<Tender>): Tender {
     procedureId: 'step5-new-procedure',
     publicationNumber: '900001-2026',
     publicationDate: '2026-12-01Z',
-    noticeId: 'step5-notice-new',
+    noticeId: '10000000-0000-4000-8000-000000000001',
     noticeVersion: 1,
     previousNoticeReference: null,
     changeReason: null,
@@ -50,6 +52,16 @@ async function cleanupTestDatabase(database: Database): Promise<void> {
     '900005-2026',
     '900006-2026',
     '900007-2026',
+    '900008-2026',
+    '900009-2026',
+    '900010-2026',
+    '900011-2026',
+    '900012-2026',
+    '900013-2026',
+    '900014-2026',
+    '900015-2026',
+    '900016-2026',
+    '900017-2026',
   ];
   const procedureRows = await database.select({ id: tenders.id })
     .from(tenders)
@@ -81,13 +93,28 @@ function tenderProcedureIds(ids: string[]) {
   return inArray(tenders.procedureId, ids);
 }
 
+async function assertConnectedToTestDatabase(): Promise<void> {
+  const result = await db.execute(sql`SELECT current_database() AS database_name`);
+  const actualDatabaseName = result.rows[0]?.database_name;
+  if (actualDatabaseName !== testDatabase.databaseName) {
+    throw new Error(
+      `test:db anslöt till ${String(actualDatabaseName)}, inte den verifierade testdatabasen.`,
+    );
+  }
+}
+
 beforeAll(async () => {
+  await assertConnectedToTestDatabase();
   await cleanupTestDatabase(db);
 });
 
 afterAll(async () => {
-  await cleanupTestDatabase(db);
-  await close();
+  try {
+    await assertConnectedToTestDatabase();
+    await cleanupTestDatabase(db);
+  } finally {
+    await close();
+  }
 });
 
 describe('saveTender', () => {
@@ -106,7 +133,7 @@ describe('saveTender', () => {
     const input = tender({
       procedureId: 'step5-repeat-procedure',
       publicationNumber: '900002-2026',
-      noticeId: 'step5-notice-repeat',
+      noticeId: '10000000-0000-4000-8000-000000000002',
       noticeVersion: 2,
     });
     const first = await saveTender(db, input);
@@ -123,7 +150,7 @@ describe('saveTender', () => {
     const input = tender({
       procedureId: null,
       publicationNumber: '900003-2026',
-      noticeId: 'step5-notice-missing',
+      noticeId: '10000000-0000-4000-8000-000000000003',
       noticeVersion: 2,
     });
     const first = await saveTender(db, input);
@@ -141,7 +168,7 @@ describe('saveTender', () => {
     const parent = tender({
       procedureId: 'step5-safe-reference-parent',
       publicationNumber: '900004-2026',
-      noticeId: 'step5-safe-notice',
+      noticeId: '10000000-0000-4000-8000-000000000004',
       noticeVersion: 3,
     });
     expect((await saveTender(db, parent)).status).toBe('inserted');
@@ -149,9 +176,9 @@ describe('saveTender', () => {
     const child = tender({
       procedureId: null,
       publicationNumber: '900005-2026',
-      noticeId: 'step5-safe-notice-correction',
+      noticeId: '10000000-0000-4000-8000-000000000005',
       noticeVersion: 4,
-      previousNoticeReference: 'step5-safe-notice-03',
+      previousNoticeReference: '10000000-0000-4000-8000-000000000004-03',
     });
     const result = await saveTender(db, child);
     expect(result.status).toBe('reference-linked');
@@ -161,7 +188,7 @@ describe('saveTender', () => {
     const input = tender({
       procedureId: null,
       publicationNumber: '900006-2026',
-      noticeId: 'step5-notice-unresolved',
+      noticeId: '10000000-0000-4000-8000-000000000006',
       noticeVersion: 6,
       previousNoticeReference: 'unknown-notice-99',
     });
@@ -172,7 +199,7 @@ describe('saveTender', () => {
     const input = tender({
       procedureId: 'step5-concurrent-procedure',
       publicationNumber: '900007-2026',
-      noticeId: 'step5-notice-concurrent',
+      noticeId: '10000000-0000-4000-8000-000000000007',
       noticeVersion: 7,
     });
     const results = await Promise.all(Array.from({ length: 8 }, () => saveTender(db, input)));
@@ -182,5 +209,121 @@ describe('saveTender', () => {
     const rows = await db.select().from(tenders)
       .where(eq(tenders.procedureId, input.procedureId ?? ''));
     expect(rows).toHaveLength(1);
+  });
+
+  it('rolls back a newly created tender when its notice identity belongs to another tender', async () => {
+    const stored = tender({
+      procedureId: 'step5-repeat-procedure',
+      publicationNumber: '900008-2026',
+      noticeId: '10000000-0000-4000-8000-000000000008',
+      noticeVersion: 8,
+    });
+    expect((await saveTender(db, stored)).status).toBe('inserted');
+
+    const conflict = tender({
+      procedureId: 'step5-conflicting-procedure',
+      publicationNumber: '900009-2026',
+      noticeId: stored.noticeId,
+      noticeVersion: stored.noticeVersion,
+    });
+    expect((await saveTender(db, conflict)).status).toBe('identity-conflict');
+
+    const orphan = await db.select({ id: tenders.id }).from(tenders)
+      .where(eq(tenders.procedureId, conflict.procedureId ?? ''));
+    expect(orphan).toHaveLength(0);
+  });
+
+  it('resolves a publication-number reference without splitting its year suffix', async () => {
+    const parent = tender({
+      procedureId: 'step5-reference-number-parent',
+      publicationNumber: '900010-2026',
+      noticeId: '10000000-0000-4000-8000-000000000010',
+      noticeVersion: 1,
+    });
+    expect((await saveTender(db, parent)).status).toBe('inserted');
+
+    const correction = tender({
+      procedureId: null,
+      publicationNumber: '900011-2026',
+      noticeId: '10000000-0000-4000-8000-000000000011',
+      noticeVersion: 1,
+      previousNoticeReference: '900010-2026',
+    });
+    const result = await saveTender(db, correction);
+    expect(result.status).toBe('reference-linked');
+    if (result.status === 'reference-linked') {
+      const owner = await db.select({ procedureId: tenders.procedureId })
+        .from(tenders)
+        .where(eq(tenders.id, result.tenderId));
+      expect(owner[0]?.procedureId).toBe('step5-reference-number-parent');
+    }
+  });
+
+  it('returns one insert and one duplicate for concurrent corrections to the same parent', async () => {
+    const parent = tender({
+      procedureId: 'step5-reference-race-parent',
+      publicationNumber: '900012-2026',
+      noticeId: '10000000-0000-4000-8000-000000000012',
+      noticeVersion: 1,
+    });
+    expect((await saveTender(db, parent)).status).toBe('inserted');
+
+    const correction = tender({
+      procedureId: null,
+      publicationNumber: '900013-2026',
+      noticeId: '10000000-0000-4000-8000-000000000013',
+      noticeVersion: 1,
+      previousNoticeReference: '10000000-0000-4000-8000-000000000012-01',
+    });
+    const results = await Promise.all([saveTender(db, correction), saveTender(db, correction)]);
+    expect(results.filter((result) => result.status === 'reference-linked')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'duplicate')).toHaveLength(1);
+  });
+
+  it('promotes an exact fallback publication when a procedure ID becomes available', async () => {
+    const fallback = tender({
+      procedureId: null,
+      publicationNumber: '900014-2026',
+      noticeId: '10000000-0000-4000-8000-000000000014',
+      noticeVersion: 1,
+    });
+    expect((await saveTender(db, fallback)).status).toBe('inserted');
+
+    const identified = { ...fallback, procedureId: 'step5-promote-procedure' };
+    expect((await saveTender(db, identified)).status).toBe('duplicate');
+    const rows = await db.select({
+      procedureId: tenders.procedureId,
+      missingProcedureId: tenders.missingProcedureId,
+    }).from(tenders).where(eq(tenders.currentPublicationNumber, fallback.publicationNumber));
+    expect(rows).toEqual([{ procedureId: identified.procedureId, missingProcedureId: false }]);
+  });
+
+  it('does not promote a fallback when its procedure ID belongs to another tender', async () => {
+    const established = tender({
+      procedureId: 'step5-promote-conflict-procedure',
+      publicationNumber: '900016-2026',
+      noticeId: '10000000-0000-4000-8000-000000000016',
+      noticeVersion: 1,
+    });
+    const fallback = tender({
+      procedureId: null,
+      publicationNumber: '900017-2026',
+      noticeId: '10000000-0000-4000-8000-000000000017',
+      noticeVersion: 1,
+    });
+    expect((await saveTender(db, established)).status).toBe('inserted');
+    expect((await saveTender(db, fallback)).status).toBe('inserted');
+
+    const conflict = await saveTender(db, {
+      ...fallback,
+      procedureId: established.procedureId,
+    });
+    expect(conflict.status).toBe('identity-conflict');
+
+    const rows = await db.select({
+      procedureId: tenders.procedureId,
+      missingProcedureId: tenders.missingProcedureId,
+    }).from(tenders).where(eq(tenders.currentPublicationNumber, fallback.publicationNumber));
+    expect(rows).toEqual([{ procedureId: null, missingProcedureId: true }]);
   });
 });

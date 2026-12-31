@@ -245,32 +245,20 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "tenders_id_source_unique": {
-          "name": "tenders_id_source_unique",
-          "columns": [
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "source",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "tenders_id_source_unique": {
+          "name": "tenders_id_source_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "source"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "tenders_source_not_blank": {
