@@ -54,17 +54,20 @@ describe('publicationWindow', () => {
 });
 
 describe('CLI', () => {
-  it('reports that fetching is not implemented and exits unsuccessfully', () => {
-    const result = spawnSync(process.execPath, ['src/cli.ts', '--days', '7'], { encoding: 'utf8' });
+  it('requires a database URL before attempting a fetch', () => {
+    const result = spawnSync(process.execPath, ['src/cli.ts', '--days', '7'], {
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: '' },
+    });
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain('Valt publiceringsintervall:');
-    expect(result.stderr).toContain('TED-hämtning är inte implementerad ännu.');
+    expect(result.stderr).toContain('DATABASE_URL måste vara en giltig PostgreSQL-URL.');
+    expect(result.stderr).not.toContain('TED-anropet');
   });
 
   it('reports invalid arguments without claiming a fetch', () => {
     const result = spawnSync(process.execPath, ['src/cli.ts', '--days', '0'], { encoding: 'utf8' });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('--days måste vara ett positivt heltal.');
-    expect(result.stderr).not.toContain('Valt publiceringsintervall:');
+    expect(result.stderr).not.toContain('Publiceringsintervall:');
   });
 });

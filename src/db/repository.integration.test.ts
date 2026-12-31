@@ -4,6 +4,7 @@ import { createDatabase, type Database } from './client.ts';
 import { publications, tenders } from './schema.ts';
 import { saveTender } from './repository.ts';
 import { parseTestDatabaseUrl } from './test-database-url.ts';
+import { formatMonitorReport, runMonitor } from '../run-monitor.ts';
 import type { Tender } from '../tender.ts';
 
 const testDatabase = parseTestDatabaseUrl(process.env.DATABASE_URL);
@@ -29,6 +30,10 @@ const procedureIds = [
   'step6-deadline-removal',
   'step6-cancel-review',
   'step6-concurrent-order',
+  'monitor-rollback-first',
+  'monitor-rollback-second',
+  'monitor-rollback-deadline',
+  'monitor-rollback-later',
 ];
 
 function tender(overrides: Partial<Tender>): Tender {
@@ -129,6 +134,71 @@ afterAll(async () => {
 });
 
 describe('saveTender', () => {
+  it('rolls back earlier writes on a later failure so a retry reports new tenders', async () => {
+    const first = tender({ procedureId: 'monitor-rollback-first', publicationNumber: '900041-2026' });
+    const second = tender({ procedureId: 'monitor-rollback-second', publicationNumber: '900042-2026' });
+    const window = { from: '2026-12-01', through: '2026-12-31' };
+    const fetchNotices = async () => [first, second];
+
+    await expect(runMonitor(window, {
+      fetchNotices,
+      withTransaction: (work) => db.transaction((tx) => work(async (notice) => {
+        if (notice.procedureId === second.procedureId) throw new Error('test storage failure');
+        return saveTender(tx, notice);
+      })),
+    })).rejects.toThrow('test storage failure');
+
+    const rows = await db.select({ id: tenders.id }).from(tenders)
+      .where(inArray(tenders.procedureId, ['monitor-rollback-first', 'monitor-rollback-second']));
+    expect(rows).toHaveLength(0);
+
+    const report = await runMonitor(window, {
+      fetchNotices,
+      withTransaction: (work) => db.transaction((tx) => work((notice) => saveTender(tx, notice))),
+    });
+    expect(report.entries.map((entry) => entry.result?.status)).toEqual(['inserted', 'inserted']);
+    expect(formatMonitorReport(report, new Date('2026-12-01T12:00:00Z')))
+      .toContain('Nya upphandlingar: 2');
+  });
+
+  it('rolls back a deadline change after a later storage failure and detects it on retry', async () => {
+    const original = tender({
+      procedureId: 'monitor-rollback-deadline',
+      publicationNumber: '900043-2026',
+    });
+    const changed = tender({
+      procedureId: original.procedureId,
+      publicationNumber: '900044-2026',
+      publicationDate: '2026-12-02Z',
+      deadlineDates: ['2027-01-31Z'],
+    });
+    const second = tender({ procedureId: 'monitor-rollback-later', publicationNumber: '900045-2026' });
+    const window = { from: '2026-12-01', through: '2026-12-31' };
+    const fetchNotices = async () => [changed, second];
+    expect((await saveTender(db, original)).status).toBe('inserted');
+
+    await expect(runMonitor(window, {
+      fetchNotices,
+      withTransaction: (work) => db.transaction((tx) => work(async (notice) => {
+        if (notice.procedureId === second.procedureId) throw new Error('test storage failure');
+        return saveTender(tx, notice);
+      })),
+    })).rejects.toThrow('test storage failure');
+
+    const rows = await db.select({
+      publicationNumber: tenders.currentPublicationNumber,
+      deadlineChangedAt: tenders.deadlineChangedAt,
+    }).from(tenders).where(eq(tenders.procedureId, 'monitor-rollback-deadline'));
+    expect(rows).toEqual([{ publicationNumber: original.publicationNumber, deadlineChangedAt: null }]);
+
+    const report = await runMonitor(window, {
+      fetchNotices,
+      withTransaction: (work) => db.transaction((tx) => work((notice) => saveTender(tx, notice))),
+    });
+    expect(formatMonitorReport(report, new Date('2026-12-01T12:00:00Z')))
+      .toContain('Ändrade frister: 1');
+  });
+
   it('inserts a new tender once and stores an immutable publication snapshot', async () => {
     const input = tender({});
     const result = await saveTender(db, input);
@@ -489,6 +559,12 @@ describe('saveTender', () => {
     expect(changedResult.status).toBe('updated');
     if (changedResult.status === 'updated') {
       expect(changedResult.deadlineChanged).toBe(true);
+      expect(changedResult.deadlineChange).toEqual({
+        previousDates: reordered.deadlineDates,
+        previousTimes: first.deadlineTimes,
+        currentDates: changed.deadlineDates,
+        currentTimes: changed.deadlineTimes,
+      });
     }
 
     const row = await db.select({

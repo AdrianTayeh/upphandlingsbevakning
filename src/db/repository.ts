@@ -9,6 +9,13 @@ import {
   type ManualReviewReason,
 } from './publication-state.ts';
 
+export interface DeadlineChange {
+  previousDates: string[] | null;
+  previousTimes: string[] | null;
+  currentDates: string[] | null;
+  currentTimes: string[] | null;
+}
+
 export type SaveTenderResult =
   | { status: 'inserted'; tenderId: string; publicationId: string; manualReview: ManualReviewReason[] }
   | { status: 'duplicate'; tenderId: string }
@@ -19,6 +26,7 @@ export type SaveTenderResult =
     manualReview: ManualReviewReason[];
     publicationStatus: 'inserted' | 'updated' | 'older-publication' | 'manual-review';
     deadlineChanged: boolean;
+    deadlineChange?: DeadlineChange;
   }
   | { status: 'reference-unresolved'; tenderId: string; publicationId: string; manualReview: ManualReviewReason[] }
   | { status: 'reference-conflict'; tenderId: string; publicationId: string; manualReview: ManualReviewReason[] }
@@ -28,6 +36,7 @@ export type SaveTenderResult =
     publicationId: string;
     manualReview: ManualReviewReason[];
     deadlineChanged: boolean;
+    deadlineChange?: DeadlineChange;
   }
   | { status: 'identity-conflict'; publicationNumber: string; reason: string };
 
@@ -226,6 +235,16 @@ async function updateExistingTender(
     publicationId: publication.publicationId,
     manualReview: [...manualReview],
     deadlineChanged: merged.deadlineChanged,
+    ...(merged.deadlineChanged
+      ? {
+        deadlineChange: {
+          previousDates: merged.previousDeadlineDates,
+          previousTimes: merged.previousDeadlineTimes,
+          currentDates: merged.data.deadlineDates,
+          currentTimes: merged.data.deadlineTimes,
+        },
+      }
+      : {}),
   };
 }
 
@@ -446,6 +465,7 @@ export async function saveTender(db: Database, tender: Tender): Promise<SaveTend
         manualReview: result.manualReview,
         publicationStatus: result.status,
         deadlineChanged: result.deadlineChanged,
+        ...(result.deadlineChange ? { deadlineChange: result.deadlineChange } : {}),
       };
     });
   } catch (error) {
