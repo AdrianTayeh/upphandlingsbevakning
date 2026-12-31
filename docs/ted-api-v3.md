@@ -1,6 +1,6 @@
 # TED Search API v3: verifiering för steg 2
 
-Kontrollerat mot TED:s dokumentation och publika API den 30 december 2026. Exemplen är avgränsade stickprov, inte garantier för alla annonser eller framtida API-svar. Ingen TED-adapter har implementerats.
+Kontrollerat mot TED:s dokumentation och publika API den 30–31 december 2026. Exemplen är avgränsade stickprov, inte garantier för alla annonser eller framtida API-svar.
 
 ## Sökning och datum
 
@@ -39,11 +39,13 @@ För hela november 2026 gav en bred svensk sökning 2 133 annonser. Lokal jämf�
 
 ## Rättelser och identitet
 
-Enbart den första sökningen garanterar inte att en rättelse hittas om dess land eller klassificering inte längre matchar. En testbar komplettering för senare implementation är:
+Enbart den första sökningen garanterar inte att en rättelse hittas om dess land eller klassificering inte längre matchar. Den kompletteras därför med följande sökningar:
 
 1. Hämta nya träffar med land, CPV och datum enligt ovan.
 2. Sök också inom samma publiceringsintervall efter redan kända och nyfunna procedur-ID:n, utan land- eller CPV-villkor, och slå ihop resultaten med annonsidentitet. TED accepterade `procedure-identifier IN (...)` för två kända ID:n och returnerade båda deras rättelser.
 3. För poster utan procedur-ID: följ endast verifierbara TED-referenser och rapportera olösta fall. TED accepterade exempelvis `change-notice-version-identifier = 782f2afc-e334-4e5b-9b2c-839d6d857a6f-01` och returnerade rättelsen `768284-2026`. Om varken procedur-ID eller en sökbar säker referens finns är fullständig koppling inte verifierad.
+
+Adaptern använder nu dessa kompletterande sökningar. Den 31 december accepterade TED en `IN`-fråga med 50 procedur-ID:n och returnerade 51 annonser; `IN` med två referenser gav även den kända rättelsen `768284-2026`. Sökbara procedur-ID:n begränsas till UUID-format och referenser till publikationsnummer eller annons-ID med version för att inte interpolera osäkra sökvärden. Ett annat procedur-ID stoppar körningen och kräver granskning.
 
 I prefixresultatet fanns 32 annonser med `change-notice-version-identifier`. Annonsen [686868-2026](https://ted.europa.eu/en/notice/-/detail/686868-2026) och rättelsen [768284-2026](https://ted.europa.eu/en/notice/-/detail/768284-2026) har samma procedur-ID. Fristen ändrades från 6 till 12 november; båda matchade fortfarande CPV-filtret. Sökning enbart på procedur-ID hittade båda utan land- eller CPV-villkor.
 

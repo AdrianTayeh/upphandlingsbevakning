@@ -248,15 +248,12 @@ async function updateExistingTender(
   };
 }
 
-async function existingPublicationResult(
+async function ensureProcedureIdentity(
   tx: Parameters<Parameters<Database['transaction']>[0]>[0],
   tender: Tender,
-  existing: { id: string; tenderId: string },
-): Promise<SaveTenderResult> {
-  if (tender.procedureId === null) {
-    return { status: 'duplicate', tenderId: existing.tenderId };
-  }
-
+  tenderId: string,
+): Promise<void> {
+  if (tender.procedureId === null) throw new Error('Procedur-ID saknas vid identitetskontroll.');
   const owners = await tx.select({
     id: tenders.id,
     procedureId: tenders.procedureId,
@@ -264,14 +261,12 @@ async function existingPublicationResult(
     currentData: tenders.currentData,
   })
     .from(tenders)
-    .where(eq(tenders.id, existing.tenderId))
+    .where(eq(tenders.id, tenderId))
     .limit(1)
     .for('update');
   const owner = owners[0];
   if (!owner) throw new Error('Publikationen refererar till en saknad tender.');
-  if (owner.procedureId === tender.procedureId) {
-    return { status: 'duplicate', tenderId: owner.id };
-  }
+  if (owner.procedureId === tender.procedureId) return;
   if (owner.procedureId !== null || !owner.missingProcedureId) {
     throw new IdentityConflict(
       `Publikationen ${tender.publicationNumber} ägs redan av en annan proceduridentitet.`,
@@ -301,18 +296,25 @@ async function existingPublicationResult(
     })
     .where(and(eq(tenders.id, owner.id), isNull(tenders.procedureId)))
     .returning({ id: tenders.id });
-  if (promoted[0]) return { status: 'duplicate', tenderId: promoted[0].id };
+  if (promoted[0]) return;
 
   const currentOwner = await tx.select({ procedureId: tenders.procedureId })
     .from(tenders)
     .where(eq(tenders.id, owner.id))
     .limit(1);
-  if (currentOwner[0]?.procedureId === tender.procedureId) {
-    return { status: 'duplicate', tenderId: owner.id };
-  }
+  if (currentOwner[0]?.procedureId === tender.procedureId) return;
   throw new IdentityConflict(
     `Reservposten för ${tender.publicationNumber} kunde inte säkert uppgraderas.`,
   );
+}
+
+async function existingPublicationResult(
+  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  tender: Tender,
+  existing: { id: string; tenderId: string },
+): Promise<SaveTenderResult> {
+  if (tender.procedureId !== null) await ensureProcedureIdentity(tx, tender, existing.tenderId);
+  return { status: 'duplicate', tenderId: existing.tenderId };
 }
 
 export async function saveTender(db: Database, tender: Tender): Promise<SaveTenderResult> {
@@ -322,6 +324,29 @@ export async function saveTender(db: Database, tender: Tender): Promise<SaveTend
       if (byNumber) return existingPublicationResult(tx, tender, byNumber);
 
       if (tender.procedureId !== null) {
+        if (tender.previousNoticeReference) {
+          const referencedIds = await findReferenceTenderIds(tx, tender.source, tender.previousNoticeReference);
+          if (referencedIds.length > 1) {
+            throw new IdentityConflict(`Referensen för ${tender.publicationNumber} är inte entydig.`);
+          }
+          const referencedId = referencedIds[0];
+          if (referencedId) {
+            await ensureProcedureIdentity(tx, tender, referencedId);
+            const referencedTender = await lockTender(tx, referencedId);
+            if (!referencedTender) throw new Error('Tender för referensen saknas efter låsning.');
+            const result = await updateExistingTender(tx, referencedTender, tender);
+            if (result.status === 'duplicate') return result;
+            return {
+              status: 'reference-linked',
+              tenderId: result.tenderId,
+              publicationId: result.publicationId,
+              manualReview: result.manualReview,
+              publicationStatus: result.status,
+              deadlineChanged: result.deadlineChanged,
+              ...(result.deadlineChange ? { deadlineChange: result.deadlineChange } : {}),
+            };
+          }
+        }
         let found = await tx.select()
           .from(tenders)
           .where(and(

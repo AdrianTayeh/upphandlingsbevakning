@@ -34,6 +34,8 @@ const procedureIds = [
   'monitor-rollback-second',
   'monitor-rollback-deadline',
   'monitor-rollback-later',
+  'step2-linked-procedure',
+  'step2-conflict-procedure',
 ];
 
 function tender(overrides: Partial<Tender>): Tender {
@@ -78,6 +80,8 @@ async function cleanupTestDatabase(database: Database): Promise<void> {
     '900015-2026',
     '900016-2026',
     '900017-2026',
+    '900046-2026',
+    '900048-2026',
   ];
   const procedureRows = await database.select({ id: tenders.id })
     .from(tenders)
@@ -252,6 +256,7 @@ describe('saveTender', () => {
       noticeId: '10000000-0000-4000-8000-000000000004',
       noticeVersion: 3,
     });
+
     expect((await saveTender(db, parent)).status).toBe('inserted');
 
     const child = tender({
@@ -267,6 +272,58 @@ describe('saveTender', () => {
       expect(result.publicationStatus).toBe('updated');
       expect(result.deadlineChanged).toBe(false);
     }
+  });
+
+  it('promotes a missing-ID tender when a correction supplies a procedure ID and exact reference', async () => {
+    const parent = tender({
+      procedureId: null,
+      publicationNumber: '900046-2026',
+      noticeVersion: 1,
+    });
+    const correction = tender({
+      procedureId: 'step2-linked-procedure',
+      publicationNumber: '900047-2026',
+      publicationDate: '2026-12-02Z',
+      previousNoticeReference: `${parent.noticeId}-01`,
+      deadlineDates: ['2027-01-31Z'],
+    });
+    const initial = await saveTender(db, parent);
+    const result = await saveTender(db, correction);
+    expect(initial.status).toBe('inserted');
+    expect(result).toMatchObject({
+      status: 'reference-linked',
+      tenderId: 'tenderId' in initial ? initial.tenderId : '',
+      deadlineChanged: true,
+    });
+    const rows = await db.select().from(tenders)
+      .where(eq(tenders.procedureId, 'step2-linked-procedure'));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.currentPublicationNumber).toBe(correction.publicationNumber);
+  });
+
+  it('does not merge a referenced fallback with an already-owned procedure ID', async () => {
+    const parent = tender({
+      procedureId: null,
+      publicationNumber: '900048-2026',
+      noticeVersion: 1,
+    });
+    const other = tender({
+      procedureId: 'step2-conflict-procedure',
+      publicationNumber: '900049-2026',
+    });
+    await saveTender(db, parent);
+    await saveTender(db, other);
+    const result = await saveTender(db, tender({
+      procedureId: other.procedureId,
+      publicationNumber: '900050-2026',
+      previousNoticeReference: `${parent.noticeId}-01`,
+    }));
+    expect(result.status).toBe('identity-conflict');
+    expect(await db.select().from(publications)
+      .where(eq(publications.publicationNumber, '900050-2026'))).toHaveLength(0);
+    const parentRows = await db.select().from(tenders)
+      .where(eq(tenders.currentPublicationNumber, parent.publicationNumber));
+    expect(parentRows[0]?.procedureId).toBeNull();
   });
 
   it('reports an unresolved missing-ID reference instead of guessing', async () => {

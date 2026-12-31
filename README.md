@@ -7,11 +7,14 @@ Använd Node.js 22.18+, 24 eller 26+ och installera beroendena med `npm install`
 ```sh
 npm run fetch
 npm run fetch -- --days 7
+npm run fetch -- --resume
 npm test
 npm run typecheck
 ```
 
 Kommandot använder 30 dagar som standard. `--days` måste vara ett positivt heltal och kan anges en gång. Intervallet omfattar dagens kalenderdatum och föregående dagar i tidszonen Europe/Stockholm, med båda datumen inkluderade. Datumintervallet bestäms en gång vid start.
+
+Med `--resume` sparas slutdatumet för den senaste färdigbehandlade körningen i databasen. Första körningen använder 30 dagar eller angivet `--days`. Senare körningar börjar dagen före det sparade datumet och hämtar även missade dagar. `--resume --days N` kan utöka intervallet bakåt men aldrig korta bort missade dagar. En körning utan `--resume` använder sitt vanliga intervall och ändrar inte den sparade återhämtningspunkten.
 
 Kopiera `.env.example` till `.env` och ange en egen Postgres-URL i `DATABASE_URL`. Kör `npm run db:migrate` innan första körningen och efter nya migreringar. Kommandona läser `.env` automatiskt; en redan satt miljövariabel har företräde. Dela eller committa inte `.env`.
 
@@ -21,7 +24,9 @@ Resultaten från steg 2 finns i [verifieringen av TED Search API v3](docs/ted-ap
 
 Steg 3 innehåller en gemensam `Tender`-typ, validering och mappning av TED-data samt filtrering av nya träffar. Om land eller CPV saknas blir filterresultatet `unknown` i stället för att annonsen tyst väljs bort. Datum och tider för anbudsfrister bevaras separat eftersom Search API inte har verifierats koppla arrayerna till respektive delupphandling.
 
-Steg 4 innehåller en TED-adapter som hämtar och validerar alla sidor för ett fryst datumintervall. Varje anrop har en tidsgräns på 30 sekunder; nätverksfel, API-fel och ofullständig paginering rapporteras som fel utan delresultat. Kompletterande sökning efter rättelser för redan kända procedurer är inte implementerad: rättelser som inte längre matchar land och CPV kan därför missas.
+TED-adaptern hämtar och validerar alla sidor för ett fryst datumintervall. Den söker också efter rättelser för kända och nyfunna procedur-ID:n och verifierbara publikationsreferenser, även om land eller CPV har ändrats. Kedjor följs vidare i intervallet; annonser kopplas aldrig ihop genom gissningar. Varje anrop har en tidsgräns på 30 sekunder; nätverksfel, API-fel, motstridiga data och ofullständig paginering rapporteras utan delresultat. Ett procedur-ID som inte kan användas säkert i TED-sökningen stoppar körningen för granskning.
+
+Rättelser utan procedur-ID och utan en sökbar koppling till en känd publikation kan fortfarande missas. En dags överlapp garanterar inte heller att en annons som TED tillgängliggör med längre fördröjning fångas; använd en längre `--resume --days N` för kontrollerad återhämtning. Antalet kompletterande API-anrop växer med historiken och TED:s hastighetsgränser kan påverka körningen.
 
 Steg 5 innehåller ett Postgres-schema och Drizzle-migreringar med TED:s procedur-ID som primär affärsidentitet. Saknade procedur-ID:n använder publikationsnumret som explicit reservidentitet. Publikationer sparas som immutabla snapshots.
 
@@ -33,6 +38,8 @@ Steg 7 kopplar CLI:t till TED-adaptern och databasen via en separat, testbar kö
 
 Utskriften är inte en beständig meddelandekö. Om processen avbryts eller utskriften misslyckas efter att transaktionen har genomförts kan informationen i körningens rapport gå förlorad; en omkörning skriver inte ut samma nya träffar på nytt.
 
+I återhämtningsläget uppdateras bevakningspunkten i samma transaktion som lagringen. Fel eller identitetskonflikter flyttar inte fram den; samtidiga körningar som utgår från en föråldrad bevakningspunkt avvisas. Den beständiga bevakningspunkten garanterar däremot inte att terminalutskriften eller ett framtida mejl har levererats.
+
 ## Testning
 
 Kör databastesterna mot en separat databas vars namn slutar på `_test`, aldrig mot databasen för ordinarie körningar. Skapa databasen först och kör migreringarna även där:
@@ -43,6 +50,21 @@ DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_te
 ```
 
 Databastesterna kräver separat testdatabas och rensar endast sina egna testidentiteter och publikationsnummer.
+
+CI kör enhetstester, typkontroll och databastester mot en tillfällig Postgres-service utan produktionshemligheter. Den provar både migrering av en tom databas och uppgradering från det ursprungliga schemat med befintliga data. Uppgraderingstestet kräver en egen tom databas vars namn slutar på `_test`:
+
+```sh
+DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_migration_test' npm run test:db:migrations
+```
+
+Använd aldrig databasen i `.env` för något av databastesterna.
+
+Även testet av återhämtningspunkter kräver en egen, tom och migrerad testdatabas:
+
+```sh
+DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_monitor_test' npm run db:migrate
+DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_monitor_test' npm run test:db:monitor
+```
 
 En avgränsad liveverifiering den 31 december 2026 mot en isolerad testdatabas gav 16 nya upphandlingar för 25–31 december. En omkörning av samma intervall gav 0 nya upphandlingar och 0 friständringar. Samma verifiering kontrollerade separat en större TED-sökning med 740 annonser över tre resultatsidor och en tom slutsida. Friständringar och felhantering kontrolleras även med tester; livekörningen innehöll inga friständringar.
 

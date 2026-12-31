@@ -28,14 +28,49 @@ const windowSchema = z.object({
 
 export type TedHttpClient = (url: string, init: RequestInit) => Promise<Response>;
 
+const procedureIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const referencePattern = /^(?:\d+-\d{4}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-\d+)$/i;
+
+export function isSearchableTedProcedureId(value: string): boolean {
+  return procedureIdPattern.test(value);
+}
+
+export function isSearchableTedReference(value: string): boolean {
+  return referencePattern.test(value);
+}
+
+function dateQuery(window: { from: string; through: string }): string {
+  const { from, through } = windowSchema.parse(window);
+  return `publication-date >= ${from.replaceAll('-', '')} AND publication-date <= ${through.replaceAll('-', '')}`;
+}
+
 export async function fetchTedNotices(
   window: { from: string; through: string },
   http: TedHttpClient = fetch,
 ): Promise<Tender[]> {
-  const { from, through } = windowSchema.parse(window);
-  const start = from.replaceAll('-', '');
-  const end = through.replaceAll('-', '');
-  const query = `buyer-country = SWE AND (classification-cpv = 72* OR classification-cpv = 7934*) AND publication-date >= ${start} AND publication-date <= ${end}`;
+  const query = `buyer-country = SWE AND (classification-cpv = 72* OR classification-cpv = 7934*) AND ${dateQuery(window)}`;
+  return searchTed(query, http);
+}
+
+export async function fetchTedCorrections(
+  window: { from: string; through: string },
+  field: 'procedure-identifier' | 'change-notice-version-identifier',
+  values: string[],
+  http: TedHttpClient = fetch,
+): Promise<Tender[]> {
+  const dates = dateQuery(window);
+  const valid = field === 'procedure-identifier' ? isSearchableTedProcedureId : isSearchableTedReference;
+  if (!values.every(valid)) throw new Error(`Ogiltigt sökvärde för TED-fältet ${field}.`);
+  const notices: Tender[] = [];
+  const unique = [...new Set(values)];
+  for (let index = 0; index < unique.length; index += 50) {
+    const batch = unique.slice(index, index + 50);
+    notices.push(...await searchTed(`${field} IN (${batch.join(' ')}) AND ${dates}`, http));
+  }
+  return notices;
+}
+
+async function searchTed(query: string, http: TedHttpClient): Promise<Tender[]> {
   const notices: Tender[] = [];
   const seenTokens = new Set<string>();
   const seenPublications = new Set<string>();

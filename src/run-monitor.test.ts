@@ -135,6 +135,33 @@ describe('runMonitor', () => {
     expect(saveTender).not.toHaveBeenCalled();
   });
 
+  it('saves known corrections even when their country or CPV no longer matches', async () => {
+    const correction = tender({ buyerCountries: ['DNK'], cpvCodes: ['30000000'] });
+    const updated: SaveTenderResult = {
+      status: 'updated',
+      tenderId: 'tender-1',
+      publicationId: 'publication-2',
+      manualReview: [],
+      deadlineChanged: false,
+    };
+    const save = vi.fn().mockResolvedValue(updated);
+    const report = await runMonitor(window, {
+      fetchNotices: async () => [correction],
+      isKnownCorrection: () => true,
+      withTransaction: (work) => work(save),
+    });
+    expect(save).toHaveBeenCalledWith(correction);
+    expect(report.excludedCount).toBe(0);
+  });
+
+  it('fails rather than inserting a correction that cannot be linked safely', async () => {
+    await expect(runMonitor(window, {
+      fetchNotices: async () => [tender({ buyerCountries: ['DNK'] })],
+      isKnownCorrection: () => true,
+      withTransaction: (work) => work(async () => inserted),
+    })).rejects.toThrow('kunde inte säkert kopplas');
+  });
+
   it('marks identity conflicts as a failed run', async () => {
     const conflict: SaveTenderResult = {
       status: 'identity-conflict',

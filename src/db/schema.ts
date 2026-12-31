@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, date, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { Tender } from '../tender.ts';
 
 export const tenders = pgTable('tenders', {
@@ -47,4 +47,11 @@ export const publications = pgTable('publications', {
     .where(sql`${table.noticeId} IS NOT NULL AND ${table.noticeVersion} IS NOT NULL`),
   check('publications_number_not_blank', sql`length(btrim(${table.publicationNumber})) > 0`),
   check('publications_notice_version_positive', sql`${table.noticeVersion} IS NULL OR ${table.noticeVersion} > 0`),
+]);
+
+export const monitorCheckpoints = pgTable('monitor_checkpoints', {
+  source: text('source').primaryKey(),
+  through: date('through'),
+}, (table) => [
+  check('monitor_checkpoints_source_not_blank', sql`length(btrim(${table.source})) > 0`),
 ]);

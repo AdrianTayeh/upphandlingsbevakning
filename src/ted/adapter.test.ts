@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchTedNotices, type TedHttpClient } from './adapter.ts';
+import { fetchTedCorrections, fetchTedNotices, type TedHttpClient } from './adapter.ts';
 
 const publicationWindow = { from: '2026-11-01', through: '2026-11-30' };
 const notice = (number: string) => ({
@@ -7,6 +7,28 @@ const notice = (number: string) => ({
   'publication-date': '2026-11-05+01:00',
   'buyer-country': ['SWE'],
   'classification-cpv': ['72300000'],
+});
+
+describe('fetchTedCorrections', () => {
+  it('batches validated procedure IDs and rejects query injection', async () => {
+    const ids = Array.from({ length: 51 }, (_, index) =>
+      `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`);
+    const http = vi.fn<TedHttpClient>().mockImplementation(async () => page([], 0, 'end'));
+    await expect(fetchTedCorrections(publicationWindow, 'procedure-identifier', ids, http)).resolves.toEqual([]);
+    expect(http).toHaveBeenCalledTimes(2);
+    const first = JSON.parse(String(http.mock.calls[0]?.[1].body)) as { query: string };
+    expect(first.query).toContain(`procedure-identifier IN (${ids.slice(0, 50).join(' ')})`);
+    await expect(fetchTedCorrections(publicationWindow, 'procedure-identifier', ['x) OR buyer-country = FRA'], http))
+      .rejects.toThrow('Ogiltigt sökvärde');
+    expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  it('searches verified previous-publication references', async () => {
+    const http = vi.fn<TedHttpClient>().mockResolvedValue(page([], 0, 'end'));
+    await fetchTedCorrections(publicationWindow, 'change-notice-version-identifier', ['100001-2026'], http);
+    const request = JSON.parse(String(http.mock.calls[0]?.[1].body)) as { query: string };
+    expect(request.query).toContain('change-notice-version-identifier IN (100001-2026)');
+  });
 });
 const page = (notices: unknown[], totalNoticeCount: number, iterationNextToken: string | null) =>
   Response.json({ notices, totalNoticeCount, timedOut: false, iterationNextToken });

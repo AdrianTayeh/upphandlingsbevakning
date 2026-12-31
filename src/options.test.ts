@@ -1,15 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { parseOptions, publicationWindow } from './options.ts';
+import { parseOptions, publicationWindow, resumedPublicationWindow } from './options.ts';
 
 describe('parseOptions', () => {
   it('uses 30 days by default', () => {
-    expect(parseOptions([])).toEqual({ days: 30 });
+    expect(parseOptions([])).toEqual({ days: 30, resume: false, daysSpecified: false });
   });
 
   it('accepts a specified positive integer', () => {
-    expect(parseOptions(['--days', '7'])).toEqual({ days: 7 });
-    expect(parseOptions(['--days=1'])).toEqual({ days: 1 });
+    expect(parseOptions(['--days', '7'])).toEqual({ days: 7, resume: false, daysSpecified: true });
+    expect(parseOptions(['--days=1'])).toEqual({ days: 1, resume: false, daysSpecified: true });
+    expect(parseOptions(['--resume'])).toEqual({ days: 30, resume: true, daysSpecified: false });
   });
 
   it.each([
@@ -20,10 +21,32 @@ describe('parseOptions', () => {
     ['--days', 'abc'],
     ['--days', '9007199254740992'],
     ['--days', '1', '--days', '2'],
+    ['--resume', '--resume'],
     ['--unknown'],
     ['extra'],
   ])('rejects invalid arguments: %j', (...args) => {
     expect(() => parseOptions(args)).toThrow();
+  });
+});
+
+describe('resumedPublicationWindow', () => {
+  const now = new Date('2026-12-31T12:00:00Z');
+
+  it('starts with the requested lookback and resumes with one day of overlap', () => {
+    expect(resumedPublicationWindow(30, now, null, false))
+      .toEqual({ from: '2026-12-02', through: '2026-12-31' });
+    expect(resumedPublicationWindow(30, now, '2026-12-20', false))
+      .toEqual({ from: '2026-12-19', through: '2026-12-31' });
+  });
+
+  it('allows explicit backfill without skipping a missed interval', () => {
+    expect(resumedPublicationWindow(30, now, '2026-12-30', true).from).toBe('2026-12-02');
+    expect(resumedPublicationWindow(2, now, '2026-12-20', true).from).toBe('2026-12-19');
+  });
+
+  it('rejects invalid and future checkpoints', () => {
+    expect(() => resumedPublicationWindow(30, now, '2027-01-01', false)).toThrow('framtiden');
+    expect(() => resumedPublicationWindow(30, now, 'not-a-date', false)).toThrow('ogiltigt');
   });
 });
 

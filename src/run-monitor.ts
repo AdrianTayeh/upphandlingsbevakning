@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { SaveTenderResult } from './db/repository.ts';
-import type { ManualReviewReason } from './db/publication-state.ts';
+import { comparePublicationOrder, type ManualReviewReason } from './db/publication-state.ts';
 import { publicationWindow } from './options.ts';
 import { evaluateTenderRelevance, type Tender } from './tender.ts';
 
@@ -23,6 +23,7 @@ export interface MonitorReport {
 
 export interface MonitorDependencies {
   fetchNotices: (window: PublicationWindow) => Promise<Tender[]>;
+  isKnownCorrection?: (tender: Tender) => boolean;
   withTransaction: (
     work: (saveTender: (tender: Tender) => Promise<SaveTenderResult>) => Promise<MonitorReport>,
   ) => Promise<MonitorReport>;
@@ -118,18 +119,32 @@ export async function runMonitor(
   dependencies: MonitorDependencies,
 ): Promise<MonitorReport> {
   const notices = await dependencies.fetchNotices(window);
+  const orderedNotices = [...notices].sort((left, right) => {
+    const { order } = comparePublicationOrder(left, right);
+    return order === 'newer' ? -1 : order === 'older' ? 1 : 0;
+  });
   return dependencies.withTransaction(async (saveTender) => {
     const entries: MonitorEntry[] = [];
     let excludedCount = 0;
 
-    for (const tender of notices) {
+    for (const tender of orderedNotices) {
       const relevance = evaluateTenderRelevance(tender);
-      if (relevance.status === 'no-match') {
+      const knownCorrection = relevance.status === 'no-match'
+        && (dependencies.isKnownCorrection?.(tender) ?? false);
+      if (relevance.status === 'no-match' && !knownCorrection) {
         excludedCount += 1;
         entries.push({ tender, result: null });
         continue;
       }
-      entries.push({ tender, result: await saveTender(tender) });
+      const result = await saveTender(tender);
+      if (knownCorrection && (
+        result.status === 'inserted'
+        || result.status === 'reference-unresolved'
+        || result.status === 'reference-conflict'
+      )) {
+        throw new Error(`Rättelsen ${tender.publicationNumber} kunde inte säkert kopplas till en känd upphandling.`);
+      }
+      entries.push({ tender, result });
     }
 
     return { window: { ...window }, fetchedCount: notices.length, excludedCount, entries };
