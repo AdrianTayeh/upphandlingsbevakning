@@ -14,6 +14,7 @@ try {
   const connection = createDatabase(databaseUrl(process.env.DATABASE_URL));
   database = connection;
   await connection.db.execute(sql`SELECT current_data FROM tenders LIMIT 0`);
+  await connection.db.execute(sql`SELECT id FROM tender_events LIMIT 0`);
   const checkpoint = resume ? await readTedCheckpoint(connection.db) : null;
   const window = resume
     ? resumedPublicationWindow(days, now, checkpoint, daysSpecified)
@@ -30,8 +31,8 @@ try {
     isKnownCorrection: (tender) => correctionNumbers.has(tender.publicationNumber),
     withTransaction: (work) => resume
       ? withTedCheckpoint(connection.db, checkpoint, window.through, (tx) =>
-        work((tender) => saveTender(tx, tender)))
-      : connection.db.transaction((tx) => work((tender) => saveTender(tx, tender))),
+        work((tender, options) => saveTender(tx, tender, options)))
+      : connection.db.transaction((tx) => work((tender, options) => saveTender(tx, tender, options))),
   });
   const withoutProcedure = new Set(known.filter((row) => row.procedureId === null)
     .map((row) => row.publicationNumber)).size;

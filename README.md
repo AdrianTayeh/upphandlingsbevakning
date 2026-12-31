@@ -36,7 +36,9 @@ Frister jämförs som separata, ordningsoberoende mängder. Vid faktisk ändring
 
 Steg 7 kopplar CLI:t till TED-adaptern och databasen via en separat, testbar körfunktion. Terminalen visar nya upphandlingar och ändrade datum-/tidsmängder. Närmaste fristdatum jämförs mot dagens datum i Stockholm; tider visas separat eftersom TED:s arrayer inte är verifierat kopplade per delupphandling. Saknade procedur-ID:n, ofullständiga fält, samma-dagsordning, manuella granskningsfall och identitetskonflikter sammanfattas. Hämtningen slutförs innan lagring börjar. Lagringarna sker i en gemensam transaktion: vid ett lagringsfel rullas de tillbaka, kommandot ger felkod 1 och ingen framgångsrapport skrivs. Identitetskonflikter skrivs ut i rapporten och ger också felkod 1.
 
-Utskriften är inte en beständig meddelandekö. Om processen avbryts eller utskriften misslyckas efter att transaktionen har genomförts kan informationen i körningens rapport gå förlorad; en omkörning skriver inte ut samma nya träffar på nytt.
+Nya upphandlingar, friständringar och granskningsbehov sparas som separata händelser i `tender_events` samtidigt som annonsdatan. Varje händelse behåller annonsen, den aktuella upphandlingsbilden och resultatet vid tillfället. Unika händelseidentiteter skyddar mot dubbletter vid omkörning och samtidiga körningar. Identitetskonflikter sparas för granskning utan att osäkra upphandlingar slås ihop.
+
+Händelser skapas från och med att den nya migreringen används; tidigare sparade träffar fylls inte på automatiskt. Terminalutskriften är fortfarande tillfällig: händelserna skrivs inte ut igen vid omkörning och ingen mejlleverans eller kvittering finns ännu. Det framtida första utskicket behöver därför hantera befintliga upphandlingar separat.
 
 I återhämtningsläget uppdateras bevakningspunkten i samma transaktion som lagringen. Fel eller identitetskonflikter flyttar inte fram den; samtidiga körningar som utgår från en föråldrad bevakningspunkt avvisas. Den beständiga bevakningspunkten garanterar däremot inte att terminalutskriften eller ett framtida mejl har levererats.
 
@@ -51,7 +53,7 @@ DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_te
 
 Databastesterna kräver separat testdatabas och rensar endast sina egna testidentiteter och publikationsnummer.
 
-CI kör enhetstester, typkontroll och databastester mot en tillfällig Postgres-service utan produktionshemligheter. Den provar både migrering av en tom databas och uppgradering från det ursprungliga schemat med befintliga data. Uppgraderingstestet kräver en egen tom databas vars namn slutar på `_test`:
+CI kör enhetstester, typkontroll och databastester mot en tillfällig Postgres-service utan produktionshemligheter. Den provar migrering från tomt och äldre schema, återhämtningspunkter och beständiga händelser. Uppgraderingstestet kräver en egen tom databas vars namn slutar på `_test`:
 
 ```sh
 DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_migration_test' npm run test:db:migrations
@@ -64,6 +66,13 @@ Använd aldrig databasen i `.env` för något av databastesterna.
 ```sh
 DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_monitor_test' npm run db:migrate
 DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_monitor_test' npm run test:db:monitor
+```
+
+Testet av beständiga händelser kräver ytterligare en egen, tom och migrerad testdatabas:
+
+```sh
+DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_events_test' npm run db:migrate
+DATABASE_URL='postgresql://USER:PASSWORD@localhost:5432/upphandlingsbevakning_events_test' npm run test:db:events
 ```
 
 En avgränsad liveverifiering den 31 december 2026 mot en isolerad testdatabas gav 16 nya upphandlingar för 25–31 december. En omkörning av samma intervall gav 0 nya upphandlingar och 0 friständringar. Samma verifiering kontrollerade separat en större TED-sökning med 740 annonser över tre resultatsidor och en tom slutsida. Friständringar och felhantering kontrolleras även med tester; livekörningen innehöll inga friständringar.

@@ -53,3 +53,10 @@ jobs:
           createdb -h localhost -U postgres upphandlingsbevakning_monitor_test
           npm run db:migrate
           npm run test:db:monitor
+      - name: Test durable events
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/upphandlingsbevakning_events_test
+        run: |
+          createdb -h localhost -U postgres upphandlingsbevakning_events_test
+          npm run db:migrate
+          npm run test:db:events

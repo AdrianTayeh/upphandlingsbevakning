@@ -9,6 +9,7 @@
     "test:db": "vitest run src/db/repository.integration.test.ts",
     "test:db:migrations": "vitest run src/db/migrations.integration.test.ts",
     "test:db:monitor": "vitest run src/db/monitor.integration.test.ts",
+    "test:db:events": "vitest run src/db/events.integration.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc --project tsconfig.build.json",
     "db:generate": "drizzle-kit generate",

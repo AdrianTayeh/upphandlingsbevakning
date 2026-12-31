@@ -21,6 +21,18 @@ export type TenderRelevance =
   | { status: 'no-match' }
   | { status: 'unknown'; missing: ('buyerCountries' | 'cpvCodes')[] };
 
+export type IncompleteTenderField = 'title' | 'buyer' | 'buyer-country' | 'cpv' | 'deadline';
+
+export function incompleteTenderFields(tender: Tender): IncompleteTenderField[] {
+  const fields: IncompleteTenderField[] = [];
+  if (!tender.title || !Object.values(tender.title).some((value) => value.trim().length > 0)) fields.push('title');
+  if (!tender.buyerNames || !Object.values(tender.buyerNames).some((names) => names.length > 0)) fields.push('buyer');
+  if (!tender.buyerCountries?.length) fields.push('buyer-country');
+  if (!tender.cpvCodes?.length) fields.push('cpv');
+  if (!tender.deadlineDates?.length) fields.push('deadline');
+  return fields;
+}
+
 export function evaluateTenderRelevance(
   tender: Pick<Tender, 'buyerCountries' | 'cpvCodes'>,
 ): TenderRelevance {

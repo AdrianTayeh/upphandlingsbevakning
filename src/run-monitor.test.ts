@@ -150,7 +150,7 @@ describe('runMonitor', () => {
       isKnownCorrection: () => true,
       withTransaction: (work) => work(save),
     });
-    expect(save).toHaveBeenCalledWith(correction);
+    expect(save).toHaveBeenCalledWith(correction, { requireExistingIdentity: true });
     expect(report.excludedCount).toBe(0);
   });
 

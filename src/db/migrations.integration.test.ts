@@ -1,4 +1,5 @@
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
@@ -11,10 +12,10 @@ import { parseTestDatabaseUrl } from './test-database-url.ts';
 const journalSchema = z.object({
   entries: z.array(z.object({
     tag: z.string().regex(/^\d+_[a-z0-9_]+$/),
-  }).passthrough()).min(2),
+  }).passthrough()).min(4),
 }).passthrough();
 
-it('upgrades the original schema and preserves existing publication data', async () => {
+it('upgrades both earlier schemas and preserves existing data', async () => {
   const testDatabase = parseTestDatabaseUrl(process.env.DATABASE_URL);
   const { db, close } = createDatabase(testDatabase.url);
   let temporaryMigrations: string | undefined;
@@ -66,6 +67,35 @@ it('upgrades the original schema and preserves existing publication data', async
         ${JSON.stringify(data)}::jsonb)
     `);
 
+    const previousEntries = journal.entries.slice(0, 3);
+    for (const migration of previousEntries.slice(1)) {
+      await copyFile(
+        join('drizzle', `${migration.tag}.sql`),
+        join(temporaryMigrations, `${migration.tag}.sql`),
+      );
+    }
+    await writeFile(
+      join(temporaryMigrations, 'meta', '_journal.json'),
+      JSON.stringify({ ...journal, entries: previousEntries }),
+    );
+    await migrate(db, { migrationsFolder: temporaryMigrations });
+    await db.execute(sql`
+      INSERT INTO monitor_checkpoints (source, through) VALUES ('ted', '2026-12-20')
+    `);
+
+    const cli = spawnSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      "globalThis.fetch = () => { throw new Error('unexpected network'); }; process.argv = ['node', 'src/cli.ts']; await import('./src/cli.ts');",
+    ], {
+      encoding: 'utf8',
+      env: { ...process.env, DATABASE_URL: testDatabase.url },
+      timeout: 10_000,
+    });
+    expect(cli.status).toBe(1);
+    expect(cli.stderr).toContain('tender_events');
+    expect(cli.stderr).not.toContain('unexpected network');
+
     await migrate(db, { migrationsFolder: 'drizzle' });
     await migrate(db, { migrationsFolder: 'drizzle' });
     const result = await db.execute(sql`
@@ -73,6 +103,11 @@ it('upgrades the original schema and preserves existing publication data', async
     `);
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]?.current_data).toEqual(data);
+    const stateAfter = await db.execute(sql`
+      SELECT (SELECT "through"::text FROM monitor_checkpoints WHERE source = 'ted') AS checkpoint,
+        (SELECT count(*)::int FROM tender_events) AS events
+    `);
+    expect(stateAfter.rows[0]).toMatchObject({ checkpoint: '2026-12-20', events: 0 });
   } finally {
     await close();
     if (temporaryMigrations) await rm(temporaryMigrations, { recursive: true });

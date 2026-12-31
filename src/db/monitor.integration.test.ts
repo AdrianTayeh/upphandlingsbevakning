@@ -1,12 +1,13 @@
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { runMonitor, type MonitorReport } from '../run-monitor.ts';
+import { monitorExitCode, runMonitor, type MonitorReport } from '../run-monitor.ts';
 import type { Tender } from '../tender.ts';
 import { fetchTedWithCorrections } from '../ted/corrections.ts';
 import { createDatabase } from './client.ts';
 import { knownTedPublications, readTedCheckpoint, withTedCheckpoint } from './monitor.ts';
 import { saveTender } from './repository.ts';
 import { parseTestDatabaseUrl } from './test-database-url.ts';
+import { tenderEvents, tenders } from './schema.ts';
 
 const testDatabase = parseTestDatabaseUrl(process.env.DATABASE_URL);
 const { db, close } = createDatabase(testDatabase.url);
@@ -57,6 +58,7 @@ describe('TED checkpoint', () => {
     })).rejects.toThrow('lagringsfel');
     expect(await readTedCheckpoint(db)).toBeNull();
     expect(await knownTedPublications(db)).toEqual([]);
+    expect(await db.select().from(tenderEvents)).toHaveLength(0);
   });
 
   it('saves data and advances the checkpoint atomically', async () => {
@@ -107,7 +109,7 @@ describe('TED checkpoint', () => {
         },
         isKnownCorrection: (item) => corrections.has(item.publicationNumber),
         withTransaction: (work) => withTedCheckpoint(db, expected, '2026-12-21', (tx) =>
-          work((item) => saveTender(tx, item))),
+          work((item, options) => saveTender(tx, item, options))),
       });
     }
 
@@ -129,6 +131,29 @@ describe('TED checkpoint', () => {
       }],
     }));
     expect(await readTedCheckpoint(db)).toBe('2026-12-21');
+  });
+
+  it('retains an unsafe correction for review without advancing the checkpoint', async () => {
+    const unsafe: Tender = {
+      ...notice,
+      procedureId: '30000000-0000-4000-8000-000000000001',
+      publicationNumber: '900004-2026',
+      noticeId: '20000000-0000-4000-8000-000000000004',
+      buyerCountries: ['DNK'],
+    };
+    const report = await runMonitor(emptyReport.window, {
+      fetchNotices: async () => [unsafe],
+      isKnownCorrection: () => true,
+      withTransaction: (work) => withTedCheckpoint(db, '2026-12-21', '2026-12-31', (tx) =>
+        work((item, options) => saveTender(tx, item, options))),
+    });
+    expect(monitorExitCode(report)).toBe(1);
+    expect(await readTedCheckpoint(db)).toBe('2026-12-21');
+    expect(await db.select().from(tenders)
+      .where(eq(tenders.procedureId, unsafe.procedureId ?? ''))).toHaveLength(0);
+    const events = await db.select().from(tenderEvents)
+      .where(eq(tenderEvents.publicationNumber, unsafe.publicationNumber));
+    expect(events.some((event) => event.reviewReason === 'identity-conflict')).toBe(true);
   });
 
   it('allows only one concurrent run based on an outdated checkpoint', async () => {

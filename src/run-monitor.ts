@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import type { SaveTenderResult } from './db/repository.ts';
+import type { SaveTenderOptions, SaveTenderResult } from './db/repository.ts';
+import { changedDeadlines, isNewTender } from './db/events.ts';
 import { comparePublicationOrder, type ManualReviewReason } from './db/publication-state.ts';
 import { publicationWindow } from './options.ts';
-import { evaluateTenderRelevance, type Tender } from './tender.ts';
+import { evaluateTenderRelevance, incompleteTenderFields, type IncompleteTenderField, type Tender } from './tender.ts';
 
 export interface PublicationWindow {
   from: string;
@@ -25,7 +26,7 @@ export interface MonitorDependencies {
   fetchNotices: (window: PublicationWindow) => Promise<Tender[]>;
   isKnownCorrection?: (tender: Tender) => boolean;
   withTransaction: (
-    work: (saveTender: (tender: Tender) => Promise<SaveTenderResult>) => Promise<MonitorReport>,
+    work: (saveTender: (tender: Tender, options?: SaveTenderOptions) => Promise<SaveTenderResult>) => Promise<MonitorReport>,
   ) => Promise<MonitorReport>;
 }
 
@@ -86,33 +87,17 @@ function formatValues(values: string[] | null): string {
   return normalized.length ? normalized.join(', ') : 'inga';
 }
 
-function isNewTender(result: SaveTenderResult): boolean {
-  return result.status === 'inserted'
-    || result.status === 'reference-unresolved'
-    || result.status === 'reference-conflict'
-    || (result.status === 'reference-linked' && result.publicationStatus === 'inserted');
-}
-
-function changedDeadlines(result: SaveTenderResult): boolean {
-  return (result.status === 'updated' || result.status === 'reference-linked')
-    && result.deadlineChanged;
-}
-
 function manualReviewReasons(result: SaveTenderResult): ManualReviewReason[] {
   return 'manualReview' in result ? result.manualReview : [];
 }
 
-function incompleteFields(tender: Tender): string[] {
-  const fields: string[] = [];
-  if (!tender.title || !Object.values(tender.title).some(isPresent)) fields.push('titel');
-  if (!tender.buyerNames || !Object.values(tender.buyerNames).some((names) => names.length > 0)) {
-    fields.push('köpare');
-  }
-  if (!tender.buyerCountries?.length) fields.push('köparland');
-  if (!tender.cpvCodes?.length) fields.push('CPV');
-  if (!tender.deadlineDates?.length) fields.push('fristdatum');
-  return fields;
-}
+const incompleteLabels: Record<IncompleteTenderField, string> = {
+  title: 'titel',
+  buyer: 'köpare',
+  'buyer-country': 'köparland',
+  cpv: 'CPV',
+  deadline: 'fristdatum',
+};
 
 export async function runMonitor(
   window: PublicationWindow,
@@ -136,7 +121,9 @@ export async function runMonitor(
         entries.push({ tender, result: null });
         continue;
       }
-      const result = await saveTender(tender);
+      const result = knownCorrection
+        ? await saveTender(tender, { requireExistingIdentity: true })
+        : await saveTender(tender);
       if (knownCorrection && (
         result.status === 'inserted'
         || result.status === 'reference-unresolved'
@@ -167,7 +154,8 @@ export function formatMonitorReport(report: MonitorReport, now: Date): string {
   let duplicates = 0;
 
   for (const entry of report.entries) {
-    for (const field of incompleteFields(entry.tender)) {
+    for (const key of incompleteTenderFields(entry.tender)) {
+      const field = incompleteLabels[key];
       incompleteCounts.set(field, (incompleteCounts.get(field) ?? 0) + 1);
     }
     if (!entry.result) continue;

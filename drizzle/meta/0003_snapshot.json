@@ -1,0 +1,444 @@
+{
+  "id": "4d7bd7a0-1014-4888-9615-c34312a69930",
+  "prevId": "19539605-6914-461b-89c8-0073435ecbf1",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.monitor_checkpoints": {
+      "name": "monitor_checkpoints",
+      "schema": "",
+      "columns": {
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "through": {
+          "name": "through",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "monitor_checkpoints_source_not_blank": {
+          "name": "monitor_checkpoints_source_not_blank",
+          "value": "length(btrim(\"monitor_checkpoints\".\"source\")) > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.publications": {
+      "name": "publications",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "tender_id": {
+          "name": "tender_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "publication_number": {
+          "name": "publication_number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "notice_id": {
+          "name": "notice_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "notice_version": {
+          "name": "notice_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "data": {
+          "name": "data",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "publications_source_number_unique": {
+          "name": "publications_source_number_unique",
+          "columns": [
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "publication_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "publications_source_notice_version_unique": {
+          "name": "publications_source_notice_version_unique",
+          "columns": [
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "notice_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "notice_version",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"publications\".\"notice_id\" IS NOT NULL AND \"publications\".\"notice_version\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "publications_tender_source_fk": {
+          "name": "publications_tender_source_fk",
+          "tableFrom": "publications",
+          "tableTo": "tenders",
+          "columnsFrom": [
+            "tender_id",
+            "source"
+          ],
+          "columnsTo": [
+            "id",
+            "source"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "publications_number_not_blank": {
+          "name": "publications_number_not_blank",
+          "value": "length(btrim(\"publications\".\"publication_number\")) > 0"
+        },
+        "publications_notice_version_positive": {
+          "name": "publications_notice_version_positive",
+          "value": "\"publications\".\"notice_version\" IS NULL OR \"publications\".\"notice_version\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.tender_events": {
+      "name": "tender_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "publication_number": {
+          "name": "publication_number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "review_reason": {
+          "name": "review_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "payload": {
+          "name": "payload",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "tender_events_identity_unique": {
+          "name": "tender_events_identity_unique",
+          "columns": [
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "publication_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "kind",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "review_reason",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "tender_events_source_not_blank": {
+          "name": "tender_events_source_not_blank",
+          "value": "length(btrim(\"tender_events\".\"source\")) > 0"
+        },
+        "tender_events_publication_not_blank": {
+          "name": "tender_events_publication_not_blank",
+          "value": "length(btrim(\"tender_events\".\"publication_number\")) > 0"
+        },
+        "tender_events_kind_valid": {
+          "name": "tender_events_kind_valid",
+          "value": "\"tender_events\".\"kind\" IN ('new_tender', 'deadline_changed', 'manual_review')"
+        },
+        "tender_events_reason_valid": {
+          "name": "tender_events_reason_valid",
+          "value": "(\n    (\"tender_events\".\"kind\" = 'manual_review' AND length(btrim(\"tender_events\".\"review_reason\")) > 0)\n    OR (\"tender_events\".\"kind\" <> 'manual_review' AND \"tender_events\".\"review_reason\" = '')\n  )"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.tenders": {
+      "name": "tenders",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "procedure_id": {
+          "name": "procedure_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "missing_procedure_id": {
+          "name": "missing_procedure_id",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "current_publication_number": {
+          "name": "current_publication_number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "current_publication_date": {
+          "name": "current_publication_date",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "current_data": {
+          "name": "current_data",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'unknown'"
+        },
+        "previous_deadline_dates": {
+          "name": "previous_deadline_dates",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "previous_deadline_times": {
+          "name": "previous_deadline_times",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deadline_changed_at": {
+          "name": "deadline_changed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "tenders_source_procedure_unique": {
+          "name": "tenders_source_procedure_unique",
+          "columns": [
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "procedure_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"tenders\".\"procedure_id\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "tenders_source_current_publication_unique": {
+          "name": "tenders_source_current_publication_unique",
+          "columns": [
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "current_publication_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "tenders_id_source_unique": {
+          "name": "tenders_id_source_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "source"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "tenders_source_not_blank": {
+          "name": "tenders_source_not_blank",
+          "value": "length(btrim(\"tenders\".\"source\")) > 0"
+        },
+        "tenders_procedure_not_blank": {
+          "name": "tenders_procedure_not_blank",
+          "value": "\"tenders\".\"procedure_id\" IS NULL OR length(btrim(\"tenders\".\"procedure_id\")) > 0"
+        },
+        "tenders_missing_procedure_consistent": {
+          "name": "tenders_missing_procedure_consistent",
+          "value": "\"tenders\".\"missing_procedure_id\" = (\"tenders\".\"procedure_id\" IS NULL)"
+        },
+        "tenders_publication_not_blank": {
+          "name": "tenders_publication_not_blank",
+          "value": "length(btrim(\"tenders\".\"current_publication_number\")) > 0"
+        },
+        "tenders_status_valid": {
+          "name": "tenders_status_valid",
+          "value": "\"tenders\".\"status\" IN ('unknown', 'active', 'cancelled')"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

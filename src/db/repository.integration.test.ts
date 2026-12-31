@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { createDatabase, type Database } from './client.ts';
-import { publications, tenders } from './schema.ts';
+import { publications, tenderEvents, tenders } from './schema.ts';
 import { saveTender } from './repository.ts';
 import { parseTestDatabaseUrl } from './test-database-url.ts';
 import { formatMonitorReport, runMonitor } from '../run-monitor.ts';
@@ -83,6 +83,20 @@ async function cleanupTestDatabase(database: Database): Promise<void> {
     '900046-2026',
     '900048-2026',
   ];
+  const eventNumbers = [
+    ...fallbackNumbers,
+    '900018-2026', '900019-2026', '900020-2026', '900021-2026',
+    '900022-2026', '900023-2026', '900024-2026', '090025-2026', '90025-2026',
+    '900026-2026', '900027-2026', '900028-2026', '900029-2026',
+    '900030-2026', '900031-2026', '900032-2026', '900033-2026',
+    '900034-2026', '900035-2026', '900041-2026', '900042-2026',
+    '900043-2026', '900044-2026', '900045-2026', '900047-2026',
+    '900049-2026', '900050-2026',
+  ];
+  await database.delete(tenderEvents).where(and(
+    eq(tenderEvents.source, 'ted'),
+    inArray(tenderEvents.publicationNumber, eventNumbers),
+  ));
   const procedureRows = await database.select({ id: tenders.id })
     .from(tenders)
     .where(and(

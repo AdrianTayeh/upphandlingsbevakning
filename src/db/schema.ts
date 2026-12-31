@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, integer, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import type { Tender } from '../tender.ts';
+import type { TenderEventKind, TenderEventPayload } from './events.ts';
 
 export const tenders = pgTable('tenders', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -54,4 +55,24 @@ export const monitorCheckpoints = pgTable('monitor_checkpoints', {
   through: date('through'),
 }, (table) => [
   check('monitor_checkpoints_source_not_blank', sql`length(btrim(${table.source})) > 0`),
+]);
+
+export const tenderEvents = pgTable('tender_events', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  source: text('source').notNull(),
+  publicationNumber: text('publication_number').notNull(),
+  kind: text('kind').$type<TenderEventKind>().notNull(),
+  reviewReason: text('review_reason').notNull().default(''),
+  payload: jsonb('payload').$type<TenderEventPayload>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex('tender_events_identity_unique')
+    .on(table.source, table.publicationNumber, table.kind, table.reviewReason),
+  check('tender_events_source_not_blank', sql`length(btrim(${table.source})) > 0`),
+  check('tender_events_publication_not_blank', sql`length(btrim(${table.publicationNumber})) > 0`),
+  check('tender_events_kind_valid', sql`${table.kind} IN ('new_tender', 'deadline_changed', 'manual_review')`),
+  check('tender_events_reason_valid', sql`(
+    (${table.kind} = 'manual_review' AND length(btrim(${table.reviewReason})) > 0)
+    OR (${table.kind} <> 'manual_review' AND ${table.reviewReason} = '')
+  )`),
 ]);

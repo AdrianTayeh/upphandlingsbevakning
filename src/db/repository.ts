@@ -1,6 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Database } from './client.ts';
 import { publications, tenders } from './schema.ts';
+import { recordTenderEvents } from './events.ts';
 import type { Tender } from '../tender.ts';
 import {
   comparePublicationOrder,
@@ -47,6 +48,11 @@ type ExistingTenderResult =
 class IdentityConflict extends Error {}
 
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+export interface SaveTenderOptions {
+  requireExistingIdentity?: boolean;
+}
+
+class UnlinkedCorrection extends Error {}
 
 function parseNoticeReference(reference: string): { noticeId: string; noticeVersion: number } | null {
   const match = /^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})-([0-9]+)$/i.exec(reference);
@@ -317,7 +323,7 @@ async function existingPublicationResult(
   return { status: 'duplicate', tenderId: existing.tenderId };
 }
 
-export async function saveTender(db: Database, tender: Tender): Promise<SaveTenderResult> {
+async function saveTenderData(db: Database, tender: Tender): Promise<SaveTenderResult> {
   try {
     return await db.transaction(async (tx) => {
       const byNumber = await findPublicationByNumber(tx, tender.source, tender.publicationNumber);
@@ -510,4 +516,36 @@ export async function saveTender(db: Database, tender: Tender): Promise<SaveTend
     }
     throw error;
   }
+}
+
+export async function saveTender(
+  db: Database,
+  tender: Tender,
+  options: SaveTenderOptions = {},
+): Promise<SaveTenderResult> {
+  return db.transaction(async (tx) => {
+    let result: SaveTenderResult;
+    if (options.requireExistingIdentity) {
+      try {
+        result = await tx.transaction(async (candidate) => {
+          const saved = await saveTenderData(candidate, tender);
+          if (saved.status === 'inserted'
+            || saved.status === 'reference-unresolved'
+            || saved.status === 'reference-conflict') {
+            throw new UnlinkedCorrection(
+              `Rättelsen ${tender.publicationNumber} kunde inte säkert kopplas till en känd upphandling.`,
+            );
+          }
+          return saved;
+        });
+      } catch (error) {
+        if (!(error instanceof UnlinkedCorrection)) throw error;
+        result = { status: 'identity-conflict', publicationNumber: tender.publicationNumber, reason: error.message };
+      }
+    } else {
+      result = await saveTenderData(tx, tender);
+    }
+    await recordTenderEvents(tx, tender, result);
+    return result;
+  });
 }
