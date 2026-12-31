@@ -2,16 +2,42 @@ import { and, eq, isNull } from 'drizzle-orm';
 import type { Database } from './client.ts';
 import { publications, tenders } from './schema.ts';
 import type { Tender } from '../tender.ts';
+import {
+  comparePublicationOrder,
+  getPublicationReviewReasons,
+  mergePublicationState,
+  type ManualReviewReason,
+} from './publication-state.ts';
 
 export type SaveTenderResult =
-  | { status: 'inserted'; tenderId: string; publicationId: string }
+  | { status: 'inserted'; tenderId: string; publicationId: string; manualReview: ManualReviewReason[] }
   | { status: 'duplicate'; tenderId: string }
-  | { status: 'reference-linked'; tenderId: string; publicationId: string }
-  | { status: 'reference-unresolved'; tenderId: string; publicationId: string }
-  | { status: 'reference-conflict'; tenderId: string; publicationId: string }
+  | {
+    status: 'reference-linked';
+    tenderId: string;
+    publicationId: string;
+    manualReview: ManualReviewReason[];
+    publicationStatus: 'inserted' | 'updated' | 'older-publication' | 'manual-review';
+    deadlineChanged: boolean;
+  }
+  | { status: 'reference-unresolved'; tenderId: string; publicationId: string; manualReview: ManualReviewReason[] }
+  | { status: 'reference-conflict'; tenderId: string; publicationId: string; manualReview: ManualReviewReason[] }
+  | {
+    status: 'updated' | 'older-publication' | 'manual-review';
+    tenderId: string;
+    publicationId: string;
+    manualReview: ManualReviewReason[];
+    deadlineChanged: boolean;
+  }
   | { status: 'identity-conflict'; publicationNumber: string; reason: string };
 
+type ExistingTenderResult =
+  | Extract<SaveTenderResult, { status: 'updated' | 'older-publication' | 'manual-review' }>
+  | Extract<SaveTenderResult, { status: 'duplicate' }>;
+
 class IdentityConflict extends Error {}
+
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 function parseNoticeReference(reference: string): { noticeId: string; noticeVersion: number } | null {
   const match = /^([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})-([0-9]+)$/i.exec(reference);
@@ -123,6 +149,86 @@ async function addPublication(
   throw new Error(`Unikhetskonflikt för ${tender.publicationNumber} saknade en motsvarande publikation.`);
 }
 
+async function lockTender(tx: Transaction, tenderId: string) {
+  const rows = await tx.select()
+    .from(tenders)
+    .where(eq(tenders.id, tenderId))
+    .limit(1)
+    .for('update');
+  return rows[0];
+}
+
+async function updateExistingTender(
+  tx: Transaction,
+  tenderRow: NonNullable<Awaited<ReturnType<typeof lockTender>>>,
+  tender: Tender,
+): Promise<ExistingTenderResult> {
+  const publication = await addPublication(tx, tenderRow.id, tender);
+  if (!publication.inserted) return { status: 'duplicate', tenderId: tenderRow.id };
+
+  const order = comparePublicationOrder(
+    {
+      publicationDate: tenderRow.currentPublicationDate,
+      publicationNumber: tenderRow.currentPublicationNumber,
+    },
+    tender,
+  );
+  const manualReview = new Set(getPublicationReviewReasons(tender));
+  if (order.sameDayFallback) manualReview.add('same-day-publication-number-fallback');
+
+  if (order.order === 'older') {
+    return {
+      status: 'older-publication',
+      tenderId: tenderRow.id,
+      publicationId: publication.publicationId,
+      manualReview: [...manualReview],
+      deadlineChanged: false,
+    };
+  }
+  if (order.order === 'same') {
+    manualReview.add('same-day-publication-number-tie');
+    return {
+      status: 'manual-review',
+      tenderId: tenderRow.id,
+      publicationId: publication.publicationId,
+      manualReview: [...manualReview],
+      deadlineChanged: false,
+    };
+  }
+
+  const merged = mergePublicationState(
+    tenderRow.currentData ?? null,
+    {
+      dates: tenderRow.previousDeadlineDates,
+      times: tenderRow.previousDeadlineTimes,
+    },
+    tender,
+  );
+  for (const reason of merged.manualReview) manualReview.add(reason);
+  await tx.update(tenders)
+    .set({
+      currentPublicationNumber: tender.publicationNumber,
+      currentPublicationDate: tender.publicationDate,
+      currentData: merged.data,
+      ...(merged.deadlineChanged
+        ? {
+          previousDeadlineDates: merged.previousDeadlineDates,
+          previousDeadlineTimes: merged.previousDeadlineTimes,
+          deadlineChangedAt: new Date(),
+        }
+        : {}),
+    })
+    .where(eq(tenders.id, tenderRow.id));
+
+  return {
+    status: 'updated',
+    tenderId: tenderRow.id,
+    publicationId: publication.publicationId,
+    manualReview: [...manualReview],
+    deadlineChanged: merged.deadlineChanged,
+  };
+}
+
 async function existingPublicationResult(
   tx: Parameters<Parameters<Database['transaction']>[0]>[0],
   tender: Tender,
@@ -136,10 +242,12 @@ async function existingPublicationResult(
     id: tenders.id,
     procedureId: tenders.procedureId,
     missingProcedureId: tenders.missingProcedureId,
+    currentData: tenders.currentData,
   })
     .from(tenders)
     .where(eq(tenders.id, existing.tenderId))
-    .limit(1);
+    .limit(1)
+    .for('update');
   const owner = owners[0];
   if (!owner) throw new Error('Publikationen refererar till en saknad tender.');
   if (owner.procedureId === tender.procedureId) {
@@ -165,7 +273,13 @@ async function existingPublicationResult(
   }
 
   const promoted = await tx.update(tenders)
-    .set({ procedureId: tender.procedureId, missingProcedureId: false })
+    .set({
+      procedureId: tender.procedureId,
+      missingProcedureId: false,
+      currentData: owner.currentData
+        ? { ...owner.currentData, procedureId: tender.procedureId }
+        : null,
+    })
     .where(and(eq(tenders.id, owner.id), isNull(tenders.procedureId)))
     .returning({ id: tenders.id });
   if (promoted[0]) return { status: 'duplicate', tenderId: promoted[0].id };
@@ -197,6 +311,7 @@ export async function saveTender(db: Database, tender: Tender): Promise<SaveTend
           ))
           .limit(1);
 
+        let created = false;
         if (!found[0]) {
           const inserted = await tx.insert(tenders).values({
             source: tender.source,
@@ -204,10 +319,12 @@ export async function saveTender(db: Database, tender: Tender): Promise<SaveTend
             missingProcedureId: false,
             currentPublicationNumber: tender.publicationNumber,
             currentPublicationDate: tender.publicationDate,
+            currentData: tender,
             status: 'unknown',
-            previousDeadlineDates: tender.deadlineDates,
-            previousDeadlineTimes: tender.deadlineTimes,
+            previousDeadlineDates: null,
+            previousDeadlineTimes: null,
           }).onConflictDoNothing().returning();
+          created = inserted.length > 0;
           found = inserted.length ? inserted : await tx.select()
             .from(tenders)
             .where(and(
@@ -217,18 +334,29 @@ export async function saveTender(db: Database, tender: Tender): Promise<SaveTend
             .limit(1);
         }
 
-        const tenderRow = found[0];
-        if (!tenderRow) {
+        const foundTender = found[0];
+        if (!foundTender) {
           throw new IdentityConflict(
             `Procedur-ID ${tender.procedureId} eller publikationsnummer ${tender.publicationNumber} kolliderar med en annan tender.`,
           );
         }
-        const publication = await addPublication(tx, tenderRow.id, tender);
-        if (!publication.inserted) return { status: 'duplicate', tenderId: tenderRow.id };
-        return { status: 'inserted', tenderId: tenderRow.id, publicationId: publication.publicationId };
+        const tenderRow = await lockTender(tx, foundTender.id);
+        if (!tenderRow) throw new Error('Tender för procedur-ID saknas efter låsning.');
+        if (created) {
+          const publication = await addPublication(tx, tenderRow.id, tender);
+          if (!publication.inserted) return { status: 'duplicate', tenderId: tenderRow.id };
+          return {
+            status: 'inserted',
+            tenderId: tenderRow.id,
+            publicationId: publication.publicationId,
+            manualReview: getPublicationReviewReasons(tender),
+          };
+        }
+        return updateExistingTender(tx, tenderRow, tender);
       }
 
       let fallbackTenderId: string | null = null;
+      let createdFallback = false;
       let referenceStatus: 'none' | 'linked' | 'unresolved' | 'conflict' = 'none';
 
       if (tender.previousNoticeReference) {
@@ -254,11 +382,15 @@ export async function saveTender(db: Database, tender: Tender): Promise<SaveTend
           missingProcedureId: true,
           currentPublicationNumber: tender.publicationNumber,
           currentPublicationDate: tender.publicationDate,
+          currentData: tender,
           status: 'unknown',
-          previousDeadlineDates: tender.deadlineDates,
-          previousDeadlineTimes: tender.deadlineTimes,
+          previousDeadlineDates: null,
+          previousDeadlineTimes: null,
         }).onConflictDoNothing().returning({ id: tenders.id });
-        if (fallback[0]) fallbackTenderId = fallback[0].id;
+        if (fallback[0]) {
+          fallbackTenderId = fallback[0].id;
+          createdFallback = true;
+        }
         else {
           const existingFallback = await tx.select({
             id: tenders.id,
@@ -282,19 +414,39 @@ export async function saveTender(db: Database, tender: Tender): Promise<SaveTend
       }
       if (!fallbackTenderId) throw new Error('Reservidentiteten kunde inte skapas.');
 
-      const publication = await addPublication(tx, fallbackTenderId, tender);
-      if (!publication.inserted) return { status: 'duplicate', tenderId: fallbackTenderId };
+      const tenderRow = await lockTender(tx, fallbackTenderId);
+      if (!tenderRow) throw new Error('Tender för reservidentitet saknas efter låsning.');
 
-      if (referenceStatus === 'linked') {
-        return { status: 'reference-linked', tenderId: fallbackTenderId, publicationId: publication.publicationId };
+      if (createdFallback) {
+        const publication = await addPublication(tx, fallbackTenderId, tender);
+        if (!publication.inserted) return { status: 'duplicate', tenderId: fallbackTenderId };
+        const result = {
+          tenderId: fallbackTenderId,
+          publicationId: publication.publicationId,
+          manualReview: getPublicationReviewReasons(tender),
+        };
+        if (referenceStatus === 'linked') {
+          return {
+            status: 'reference-linked',
+            ...result,
+            publicationStatus: 'inserted',
+            deadlineChanged: false,
+          };
+        }
+        if (referenceStatus === 'conflict') return { status: 'reference-conflict', ...result };
+        if (referenceStatus === 'unresolved') return { status: 'reference-unresolved', ...result };
+        return { status: 'inserted', ...result };
       }
-      if (referenceStatus === 'conflict') {
-        return { status: 'reference-conflict', tenderId: fallbackTenderId, publicationId: publication.publicationId };
-      }
-      if (referenceStatus === 'unresolved') {
-        return { status: 'reference-unresolved', tenderId: fallbackTenderId, publicationId: publication.publicationId };
-      }
-      return { status: 'inserted', tenderId: fallbackTenderId, publicationId: publication.publicationId };
+      const result = await updateExistingTender(tx, tenderRow, tender);
+      if (referenceStatus !== 'linked' || result.status === 'duplicate') return result;
+      return {
+        status: 'reference-linked',
+        tenderId: result.tenderId,
+        publicationId: result.publicationId,
+        manualReview: result.manualReview,
+        publicationStatus: result.status,
+        deadlineChanged: result.deadlineChanged,
+      };
     });
   } catch (error) {
     if (error instanceof IdentityConflict) {

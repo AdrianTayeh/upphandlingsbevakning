@@ -9,6 +9,7 @@ export const tenders = pgTable('tenders', {
   missingProcedureId: boolean('missing_procedure_id').notNull(),
   currentPublicationNumber: text('current_publication_number').notNull(),
   currentPublicationDate: text('current_publication_date').notNull(),
+  currentData: jsonb('current_data').$type<Tender>(),
   status: text('status').$type<'unknown' | 'active' | 'cancelled'>().notNull().default('unknown'),
   previousDeadlineDates: text('previous_deadline_dates').array(),
   previousDeadlineTimes: text('previous_deadline_times').array(),

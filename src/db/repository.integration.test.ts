@@ -20,15 +20,26 @@ const procedureIds = [
   'step5-promote-conflict-procedure',
   'step5-reference-number-parent',
   'step5-reference-race-parent',
+  'step5-rollback-stored-procedure',
+  'step6-older-publication',
+  'step6-missing-fields',
+  'step6-same-day-order',
+  'step6-same-day-tie',
+  'step6-deadline-changes',
+  'step6-deadline-removal',
+  'step6-cancel-review',
+  'step6-concurrent-order',
 ];
 
 function tender(overrides: Partial<Tender>): Tender {
+  const publicationNumber = overrides.publicationNumber ?? '900001-2026';
+  const noticeSuffix = publicationNumber.split('-')[0]?.padStart(12, '0').slice(-12) ?? '000000000001';
   return {
     source: 'ted',
     procedureId: 'step5-new-procedure',
-    publicationNumber: '900001-2026',
+    publicationNumber,
     publicationDate: '2026-12-01Z',
-    noticeId: '10000000-0000-4000-8000-000000000001',
+    noticeId: `10000000-0000-4000-8000-${noticeSuffix}`,
     noticeVersion: 1,
     previousNoticeReference: null,
     changeReason: null,
@@ -182,6 +193,10 @@ describe('saveTender', () => {
     });
     const result = await saveTender(db, child);
     expect(result.status).toBe('reference-linked');
+    if (result.status === 'reference-linked') {
+      expect(result.publicationStatus).toBe('updated');
+      expect(result.deadlineChanged).toBe(false);
+    }
   });
 
   it('reports an unresolved missing-ID reference instead of guessing', async () => {
@@ -213,7 +228,7 @@ describe('saveTender', () => {
 
   it('rolls back a newly created tender when its notice identity belongs to another tender', async () => {
     const stored = tender({
-      procedureId: 'step5-repeat-procedure',
+      procedureId: 'step5-rollback-stored-procedure',
       publicationNumber: '900008-2026',
       noticeId: '10000000-0000-4000-8000-000000000008',
       noticeVersion: 8,
@@ -325,5 +340,227 @@ describe('saveTender', () => {
       missingProcedureId: tenders.missingProcedureId,
     }).from(tenders).where(eq(tenders.currentPublicationNumber, fallback.publicationNumber));
     expect(rows).toEqual([{ procedureId: null, missingProcedureId: true }]);
+  });
+
+  it('keeps the newest publication when an older publication arrives later', async () => {
+    const identity = 'step6-older-publication';
+    const first = tender({
+      procedureId: identity,
+      publicationNumber: '900018-2026',
+      publicationDate: '2026-12-01Z',
+    });
+    const newest = tender({
+      procedureId: identity,
+      publicationNumber: '900020-2026',
+      publicationDate: '2026-12-03Z',
+      title: { swe: 'Senaste titel' },
+    });
+    const older = tender({
+      procedureId: identity,
+      publicationNumber: '900019-2026',
+      publicationDate: '2026-12-02Z',
+      title: { swe: 'Äldre titel' },
+    });
+
+    expect((await saveTender(db, first)).status).toBe('inserted');
+    expect((await saveTender(db, newest)).status).toBe('updated');
+    expect((await saveTender(db, older)).status).toBe('older-publication');
+
+    const row = await db.select({
+      publicationNumber: tenders.currentPublicationNumber,
+      currentData: tenders.currentData,
+    }).from(tenders).where(eq(tenders.procedureId, identity));
+    expect(row[0]?.publicationNumber).toBe(newest.publicationNumber);
+    expect(row[0]?.currentData?.title).toEqual(newest.title);
+    const snapshots = await db.select({ publicationNumber: publications.publicationNumber })
+      .from(publications).where(eq(publications.tenderId, (await db.select({ id: tenders.id })
+        .from(tenders).where(eq(tenders.procedureId, identity)))[0]!.id));
+    expect(snapshots.map((snapshot) => snapshot.publicationNumber).sort()).toEqual([
+      first.publicationNumber,
+      newest.publicationNumber,
+      older.publicationNumber,
+    ].sort());
+  });
+
+  it('preserves known values when a newer publication omits fields', async () => {
+    const identity = 'step6-missing-fields';
+    const first = tender({
+      procedureId: identity,
+      publicationNumber: '900021-2026',
+      title: { swe: 'Behåll titeln' },
+      buyerNames: { swe: ['Behåll köparen'] },
+      noticeLinks: { SWE: 'https://ted.europa.eu/notice/900021-2026' },
+    });
+    const newer = tender({
+      procedureId: identity,
+      publicationNumber: '900022-2026',
+      publicationDate: '2026-12-02Z',
+      title: null,
+      buyerNames: null,
+      cpvCodes: null,
+      deadlineDates: null,
+      deadlineTimes: null,
+      noticeLinks: null,
+    });
+
+    expect((await saveTender(db, first)).status).toBe('inserted');
+    const result = await saveTender(db, newer);
+    expect(result.status).toBe('updated');
+    if (result.status === 'updated') {
+      expect(result.manualReview).toContain('deadline-field-missing');
+    }
+
+    const row = await db.select({ currentData: tenders.currentData })
+      .from(tenders).where(eq(tenders.procedureId, identity));
+    expect(row[0]?.currentData?.publicationNumber).toBe(newer.publicationNumber);
+    expect(row[0]?.currentData?.title).toEqual(first.title);
+    expect(row[0]?.currentData?.buyerNames).toEqual(first.buyerNames);
+    expect(row[0]?.currentData?.cpvCodes).toEqual(first.cpvCodes);
+    expect(row[0]?.currentData?.deadlineDates).toEqual(first.deadlineDates);
+    expect(row[0]?.currentData?.noticeLinks).toEqual(first.noticeLinks);
+  });
+
+  it('uses numeric publication numbers as a same-day ordering fallback', async () => {
+    const identity = 'step6-same-day-order';
+    const first = tender({ procedureId: identity, publicationNumber: '900023-2026' });
+    const newer = tender({ procedureId: identity, publicationNumber: '900024-2026' });
+
+    expect((await saveTender(db, first)).status).toBe('inserted');
+    const result = await saveTender(db, newer);
+    expect(result.status).toBe('updated');
+    if (result.status === 'updated') {
+      expect(result.manualReview).toContain('same-day-publication-number-fallback');
+    }
+    const row = await db.select({ publicationNumber: tenders.currentPublicationNumber })
+      .from(tenders).where(eq(tenders.procedureId, identity));
+    expect(row[0]?.publicationNumber).toBe(newer.publicationNumber);
+  });
+
+  it('does not choose a current publication when same-day numeric order ties', async () => {
+    const identity = 'step6-same-day-tie';
+    const first = tender({ procedureId: identity, publicationNumber: '90025-2026' });
+    const tied = tender({
+      procedureId: identity,
+      publicationNumber: '090025-2026',
+      noticeId: '10000000-0000-4000-8000-000000000250',
+    });
+
+    expect((await saveTender(db, first)).status).toBe('inserted');
+    const result = await saveTender(db, tied);
+    expect(result.status).toBe('manual-review');
+    if (result.status === 'manual-review') {
+      expect(result.manualReview).toContain('same-day-publication-number-tie');
+    }
+    const row = await db.select({ publicationNumber: tenders.currentPublicationNumber })
+      .from(tenders).where(eq(tenders.procedureId, identity));
+    expect(row[0]?.publicationNumber).toBe(first.publicationNumber);
+  });
+
+  it('records previous deadlines only when the unordered deadline sets change', async () => {
+    const identity = 'step6-deadline-changes';
+    const first = tender({
+      procedureId: identity,
+      publicationNumber: '900026-2026',
+      deadlineDates: ['2027-01-10Z', '2027-01-20Z'],
+      deadlineTimes: ['10:00:00Z'],
+    });
+    const reordered = tender({
+      procedureId: identity,
+      publicationNumber: '900027-2026',
+      publicationDate: '2026-12-02Z',
+      deadlineDates: ['2027-01-20Z', '2027-01-10Z', '2027-01-10Z'],
+      deadlineTimes: ['10:00:00Z'],
+    });
+    const changed = tender({
+      procedureId: identity,
+      publicationNumber: '900028-2026',
+      publicationDate: '2026-12-03Z',
+      deadlineDates: ['2027-02-01Z'],
+      deadlineTimes: ['12:00:00Z'],
+    });
+
+    expect((await saveTender(db, first)).status).toBe('inserted');
+    const reorderedResult = await saveTender(db, reordered);
+    expect(reorderedResult.status).toBe('updated');
+    if (reorderedResult.status === 'updated') {
+      expect(reorderedResult.deadlineChanged).toBe(false);
+    }
+    const changedResult = await saveTender(db, changed);
+    expect(changedResult.status).toBe('updated');
+    if (changedResult.status === 'updated') {
+      expect(changedResult.deadlineChanged).toBe(true);
+    }
+
+    const row = await db.select({
+      previousDeadlineDates: tenders.previousDeadlineDates,
+      previousDeadlineTimes: tenders.previousDeadlineTimes,
+      deadlineChangedAt: tenders.deadlineChangedAt,
+      currentData: tenders.currentData,
+    }).from(tenders).where(eq(tenders.procedureId, identity));
+    expect(row[0]?.previousDeadlineDates).toEqual(reordered.deadlineDates);
+    expect(row[0]?.previousDeadlineTimes).toEqual(first.deadlineTimes);
+    expect(row[0]?.deadlineChangedAt).toBeInstanceOf(Date);
+    expect(row[0]?.currentData?.deadlineDates).toEqual(changed.deadlineDates);
+  });
+
+  it('preserves deadlines when a newer notice omits or empties them', async () => {
+    const identity = 'step6-deadline-removal';
+    const first = tender({ procedureId: identity, publicationNumber: '900029-2026' });
+    const newer = tender({
+      procedureId: identity,
+      publicationNumber: '900030-2026',
+      publicationDate: '2026-12-02Z',
+      deadlineDates: [],
+      deadlineTimes: null,
+    });
+
+    expect((await saveTender(db, first)).status).toBe('inserted');
+    const result = await saveTender(db, newer);
+    expect(result.status).toBe('updated');
+    if (result.status === 'updated') {
+      expect(result.deadlineChanged).toBe(false);
+      expect(result.manualReview).toContain('deadline-removal-unverified');
+      expect(result.manualReview).toContain('deadline-field-missing');
+    }
+    const row = await db.select({ currentData: tenders.currentData })
+      .from(tenders).where(eq(tenders.procedureId, identity));
+    expect(row[0]?.currentData?.deadlineDates).toEqual(first.deadlineDates);
+    expect(row[0]?.currentData?.deadlineTimes).toEqual(first.deadlineTimes);
+  });
+
+  it('reports notice cancellation codes for review without cancelling the procedure', async () => {
+    const identity = 'step6-cancel-review';
+    const first = tender({ procedureId: identity, publicationNumber: '900031-2026' });
+    const cancelNotice = tender({
+      procedureId: identity,
+      publicationNumber: '900032-2026',
+      publicationDate: '2026-12-02Z',
+      changeReason: 'cancel',
+    });
+
+    expect((await saveTender(db, first)).status).toBe('inserted');
+    const result = await saveTender(db, cancelNotice);
+    expect(result.status).toBe('updated');
+    if (result.status === 'updated') {
+      expect(result.manualReview).toContain('notice-cancel-not-procedure-cancel');
+    }
+    const row = await db.select({ status: tenders.status, currentData: tenders.currentData })
+      .from(tenders).where(eq(tenders.procedureId, identity));
+    expect(row[0]?.status).toBe('unknown');
+    expect(row[0]?.currentData?.changeReason).toBe('cancel');
+  });
+
+  it('prevents concurrent same-day publications from regressing current state', async () => {
+    const identity = 'step6-concurrent-order';
+    const first = tender({ procedureId: identity, publicationNumber: '900033-2026' });
+    const lower = tender({ procedureId: identity, publicationNumber: '900034-2026' });
+    const higher = tender({ procedureId: identity, publicationNumber: '900035-2026' });
+
+    expect((await saveTender(db, first)).status).toBe('inserted');
+    await Promise.all([saveTender(db, higher), saveTender(db, lower)]);
+
+    const row = await db.select({ publicationNumber: tenders.currentPublicationNumber })
+      .from(tenders).where(eq(tenders.procedureId, identity));
+    expect(row[0]?.publicationNumber).toBe(higher.publicationNumber);
   });
 });
