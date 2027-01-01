@@ -52,6 +52,47 @@ export interface SaveTenderOptions {
   requireExistingIdentity?: boolean;
 }
 
+export async function importHistoricalPublications(
+  tx: Transaction,
+  tenderId: string,
+  notices: Tender[],
+): Promise<number> {
+  let current = await lockTender(tx, tenderId);
+  if (!current || current.source !== 'ted' || current.procedureId === null) {
+    throw new Error('Upphandlingen saknar en säker TED-proceduridentitet.');
+  }
+  const procedureId = current.procedureId.toLowerCase();
+  const ordered = [...notices].sort((a, b) => {
+    const { order } = comparePublicationOrder(a, b);
+    return order === 'newer' ? -1 : order === 'older' ? 1 : 0;
+  });
+  let inserted = 0;
+  for (const notice of ordered) {
+    if (notice.source !== 'ted' || notice.procedureId?.toLowerCase() !== procedureId) {
+      throw new Error(`Fel proceduridentitet för ${notice.publicationNumber}.`);
+    }
+    const result = await addPublication(tx, tenderId, notice);
+    if (!result.inserted) continue;
+    inserted += 1;
+    if (comparePublicationOrder({
+      publicationDate: current.currentPublicationDate,
+      publicationNumber: current.currentPublicationNumber,
+    }, notice).order !== 'newer') continue;
+    const merged = mergePublicationState(current.currentData, {
+      dates: current.previousDeadlineDates,
+      times: current.previousDeadlineTimes,
+    }, notice);
+    const updated = await tx.update(tenders).set({
+      currentPublicationNumber: notice.publicationNumber,
+      currentPublicationDate: notice.publicationDate,
+      currentData: merged.data,
+    }).where(eq(tenders.id, tenderId)).returning();
+    current = updated[0];
+    if (!current) throw new Error('Upphandlingen försvann under historikimporten.');
+  }
+  return inserted;
+}
+
 class UnlinkedCorrection extends Error {}
 
 function parseNoticeReference(reference: string): { noticeId: string; noticeVersion: number } | null {

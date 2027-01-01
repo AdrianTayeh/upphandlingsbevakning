@@ -50,6 +50,19 @@ export const publications = pgTable('publications', {
   check('publications_notice_version_positive', sql`${table.noticeVersion} IS NULL OR ${table.noticeVersion} > 0`),
 ]);
 
+export const tedHistorySearches = pgTable('ted_history_searches', {
+  tenderId: uuid('tender_id').primaryKey().references(() => tenders.id),
+  procedureId: text('procedure_id').notNull(),
+  publicationNumbers: text('publication_numbers').array().notNull(),
+  reason: text('reason').$type<'competition-found' | 'competition-not-found' | 'competition-unknown'>().notNull(),
+  reviewReason: text('review_reason').$type<'aktivt DPS, ansökningsfrist saknas'>(),
+  dpsChecked: boolean('dps_checked').notNull().default(false),
+  searchedAt: timestamp('searched_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  check('ted_history_searches_reason_valid', sql`${table.reason} IN ('competition-found', 'competition-not-found', 'competition-unknown')`),
+  check('ted_history_searches_review_reason_valid', sql`${table.reviewReason} IS NULL OR ${table.reviewReason} = 'aktivt DPS, ansökningsfrist saknas'`),
+]);
+
 export const monitorCheckpoints = pgTable('monitor_checkpoints', {
   source: text('source').primaryKey(),
   through: date('through'),

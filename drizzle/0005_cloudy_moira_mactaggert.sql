@@ -1,0 +1,2 @@
+ALTER TABLE "ted_history_searches" ADD COLUMN "review_reason" text;--> statement-breakpoint
+ALTER TABLE "ted_history_searches" ADD CONSTRAINT "ted_history_searches_review_reason_valid" CHECK ("ted_history_searches"."review_reason" IS NULL OR "ted_history_searches"."review_reason" = 'aktivt DPS, ansökningsfrist saknas');

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchTedCorrections, fetchTedNotices, fetchTedPublications, type TedHttpClient } from './adapter.ts';
+import { fetchTedCorrections, fetchTedNotices, fetchTedProcedureHistory, fetchTedPublications, type TedHttpClient } from './adapter.ts';
 
 const publicationWindow = { from: '2026-11-01', through: '2026-11-30' };
 const notice = (number: string) => ({
@@ -21,6 +21,24 @@ describe('fetchTedCorrections', () => {
     await expect(fetchTedCorrections(publicationWindow, 'procedure-identifier', ['x) OR buyer-country = FRA'], http))
       .rejects.toThrow('Ogiltigt sökvärde');
     expect(http).toHaveBeenCalledTimes(2);
+  });
+
+  describe('fetchTedProcedureHistory', () => {
+    it('searches all dates and validates procedure ownership', async () => {
+      const id = '00000000-0000-4000-8000-000000000001';
+      const http = vi.fn<TedHttpClient>()
+        .mockResolvedValueOnce(page([{ ...notice('1-2026'), 'procedure-identifier': id }], 1, 'next'))
+        .mockResolvedValueOnce(page([], 1, 'end'));
+      expect(await fetchTedProcedureHistory([id], http)).toHaveLength(1);
+      const request = JSON.parse(String(http.mock.calls[0]?.[1].body)) as { query: string; scope: string };
+      expect(request.query).toBe(`procedure-identifier IN (${id})`);
+      expect(request.scope).toBe('ALL');
+      const unexpected = vi.fn<TedHttpClient>()
+        .mockResolvedValueOnce(page([notice('2-2026')], 1, 'next'))
+        .mockResolvedValueOnce(page([], 1, 'end'));
+      await expect(fetchTedProcedureHistory([id], unexpected)).rejects.toThrow('proceduridentitet');
+      await expect(fetchTedProcedureHistory(['x) OR buyer-country = FRA'], http)).rejects.toThrow('Ogiltigt');
+    });
   });
 
   it('searches verified previous-publication references', async () => {

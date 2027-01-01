@@ -100,6 +100,28 @@ export async function fetchTedPublications(
   return notices;
 }
 
+export async function fetchTedProcedureHistory(
+  procedureIds: string[],
+  http: TedHttpClient = fetch,
+): Promise<Tender[]> {
+  if (!procedureIds.every(isSearchableTedProcedureId)) {
+    throw new Error('Ogiltigt TED-procedur-ID vid historiksökning.');
+  }
+  const notices: Tender[] = [];
+  const unique = [...new Set(procedureIds.map((id) => id.toLowerCase()))];
+  for (let index = 0; index < unique.length; index += 50) {
+    const batch = unique.slice(index, index + 50);
+    const requested = new Set(batch);
+    const found = await searchTed(`procedure-identifier IN (${batch.join(' ')})`, http);
+    if (found.some((notice) => notice.procedureId === null
+      || !requested.has(notice.procedureId.toLowerCase()))) {
+      throw new Error('TED returnerade en publikation utan begärd proceduridentitet.');
+    }
+    notices.push(...found);
+  }
+  return notices;
+}
+
 async function searchTed(query: string, http: TedHttpClient): Promise<Tender[]> {
   const notices: Tender[] = [];
   const seenTokens = new Set<string>();

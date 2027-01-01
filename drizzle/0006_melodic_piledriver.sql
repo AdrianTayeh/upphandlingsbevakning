@@ -1,0 +1,1 @@
+ALTER TABLE "ted_history_searches" ADD COLUMN "dps_checked" boolean DEFAULT false NOT NULL;

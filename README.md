@@ -8,6 +8,8 @@ Använd Node.js 22.18+, 24 eller 26+ och installera beroendena med `npm install`
 npm run fetch
 npm run fetch -- --days 7
 npm run fetch -- --resume
+npm run backfill:history
+npm run status
 npm test
 npm run typecheck
 ```
@@ -26,7 +28,17 @@ Steg 3 innehåller en gemensam `Tender`-typ, validering och mappning av TED-data
 
 TED-adaptern hämtar och validerar alla sidor för ett fryst datumintervall. Den söker också efter rättelser för kända och nyfunna procedur-ID:n och verifierbara publikationsreferenser, även om land eller CPV har ändrats. Kedjor följs vidare i intervallet; annonser kopplas aldrig ihop genom gissningar. Varje anrop har en tidsgräns på 30 sekunder; nätverksfel, API-fel, motstridiga data och ofullständig paginering rapporteras utan delresultat. Ett procedur-ID som inte kan användas säkert i TED-sökningen stoppar körningen för granskning.
 
-TED:s formulärtyp, annonstyp samt frister för anbudsansökan hämtas och sparas för nya publikationer. Ansökningsfrister visas separat från anbudsfrister; ändrade ansökningsfrister flaggas tills de kan hanteras som egna friständringshändelser. Annonstypen används ännu inte för att avgöra om en upphandling är öppen.
+TED:s formulärtyp, annonstyp samt frister för anbudsansökan hämtas och sparas för nya publikationer. Ansökningsfrister visas separat från anbudsfrister; ändrade ansökningsfrister flaggas tills de kan hanteras som egna friständringshändelser.
+
+`npm run backfill:history` söker utan datumbegränsning efter samtliga TED-publikationer för sparade resultatposter som saknar konkurrensannons. Publikationerna kopplas med verifierat procedur-ID och sparas transaktionellt utan att skapa händelser eller registrera friständringar. Saknade eller osökbara procedur-ID:n och ofullständiga eller motstridiga TED-svar rapporteras; motstridiga data avbryter importen. Kommandot sparar även sökresultatets omfattning, tidpunkt och orsak. Om ingen konkurrensannons hittas kontrolleras resultatens XML för DPS: ett verifierat aktivt DPS utan ansökningsfrist sparas för manuell granskning, och motstridiga eller ofullständiga DPS-uppgifter kräver också granskning. Övriga klassas som ej anbudsbara utifrån TED:s sökresultat; det är inte bevis för att ingen annan anbudsväg finns.
+
+`npm run status` beräknar och visar status per sparad upphandling samt antal per status. Det läser alla sparade publikationer och hämtar TED:s XML för konkurrens- och resultatannonser, utan att skriva till databasen. Därmed kan frister och resultat kopplas till rätt del och ett delresultat stänger inte övriga delar. Annonser med kommande anbuds- eller ansökningsfrist på en öppen del kan vara öppna; en upphandling stängs när alla kända delar har avslutats eller deras frister passerat. Dynamiska inköpssystem stängs inte enbart för att ett resultat har publicerats. `veat` och `pin-only` är inte anbudsbara. Saknade eller motstridiga uppgifter, okända typer, osäker ordning och resultat med okänd omfattning kräver manuell granskning.
+
+En resultatpost utan konkurrensannons kräver manuell granskning tills en fullständig historiksökning har sparats. Om den sparade publikationsmängden eller proceduridentiteten ändras efter sökningen används inte längre dess slutsats. Kör då historikkompletteringen på nytt. Även en giltig sökning beskriver endast vad TED returnerade vid söktillfället.
+
+Aktiva DPS utan ansökningsfrist redovisas som en egen grupp med TED-länkar. Systemets slutdatum visas som ej verifierat: resultatannonsens allmänna slutdatum kan gälla ett enskilt kontrakt. Automatisk stängning utifrån ett passerat DPS-slutdatum stöds därför inte förrän datumet kan identifieras säkert.
+
+Status beräknas på nytt vid varje körning och lagras inte i den äldre `tenders.status`-kolumnen. Tidpunkten fryses vid start; frister med tidszon jämförs med den, och en pågående fristdag utan klockslag kräver granskning. XML hämtas med en sekund mellan anrop och begränsade återförsök vid HTTP 429; ett kvarstående fel avbryter utan statusrapport. Kommandot kan därför ta tid och kräver kontakt med TED. Status beror på sparad historik och kan bli fel om en publikation inte har hittats. Det befintliga `fetch`-kommandots utskrift filtreras inte efter status.
 
 För tidigare sparade TED-publikationer kompletterar `npm run backfill:ted` enbart saknade typ- och ansökningsfristfält från samma publikation. Det uppdaterar även motsvarande aktuella upphandlingsbild, skapar inga friständringshändelser och kan köras igen. Befintliga värden behålls; värden som skiljer sig från TED rapporteras och ger felkod 1. Kommandot redovisar antal per annonstyp och hur många publikationer som saknar både anbuds- och ansökningsfrist. Fel vid TED-hämtning avbryter utan databasskrivning.
 
