@@ -67,6 +67,17 @@ describe('assessTenderStatus', () => {
     expect(assessTenderStatus([complete, competition, partial], now).status).toBe('closed');
   });
 
+  it('returns the next future deadline only for a lot not closed by a result', () => {
+    const competition = publication('cn-standard', '2027-01-01', [
+      lot('LOT-0001', deadline('2027-01-11Z')),
+      lot('LOT-0002', deadline('2027-01-15Z')),
+    ]);
+    const result = publication('can-standard', '2027-01-02', [], [{ lotId: 'LOT-0001', outcome: 'selec-w' }]);
+    expect(assessTenderStatus([competition, result], now).nextDeadline).toEqual({
+      instant: '2027-01-15T12:00:00.000Z', display: '2027-01-15Z 12:00:00Z',
+    });
+  });
+
   it('does not close a lot whose result says the competition is ongoing', () => {
     const competition = publication('cn-standard', '2027-01-01', [lot('LOT-0000', deadline('2027-01-20Z'))]);
     const result = publication('can-standard', '2027-01-02', [], [{ lotId: 'LOT-0000', outcome: 'open-nw' }]);

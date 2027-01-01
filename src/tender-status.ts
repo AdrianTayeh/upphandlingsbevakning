@@ -12,6 +12,7 @@ export interface StatusPublication {
 export interface StatusAssessment {
   status: TenderStatus;
   reason: string;
+  nextDeadline?: { instant: string; display: string };
 }
 
 export const activeDpsReviewReason = 'aktivt DPS, ansökningsfrist saknas' as const;
@@ -45,27 +46,36 @@ export function assessDpsWithoutCompetition(publications: StatusPublication[]): 
 
 type DeadlineState = 'future' | 'past' | 'unknown';
 
-function deadlineState(deadline: LotDeadline, now: Date): DeadlineState {
-  if (deadline.date === null) return 'unknown';
+function deadlineInstant(deadline: LotDeadline): number | null {
+  if (deadline.date === null) return null;
   const date = deadline.date.slice(0, 10);
   const dateZone = deadline.date.slice(10);
   const timeZone = deadline.time?.match(/(Z|[+-]\d{2}:\d{2})$/)?.[1] ?? '';
   if (dateZone && timeZone && dateZone !== timeZone
     && !(['Z', '+00:00'].includes(dateZone) && ['Z', '+00:00'].includes(timeZone))) {
-    return 'unknown';
+    return null;
   }
   const zone = timeZone || dateZone;
-  if (!zone) return 'unknown';
+  if (!zone) return null;
   if (deadline.time) {
     const time = timeZone ? deadline.time : `${deadline.time}${zone}`;
     const instant = Date.parse(`${date}T${time}`);
-    return Number.isFinite(instant) ? (instant > now.getTime() ? 'future' : 'past') : 'unknown';
+    return Number.isFinite(instant) ? instant : null;
   }
-  const start = Date.parse(`${date}T00:00:00${zone}`);
   const end = Date.parse(`${date}T23:59:59.999${zone}`);
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return 'unknown';
+  return Number.isFinite(end) ? end : null;
+}
+
+function deadlineState(deadline: LotDeadline, now: Date): DeadlineState {
+  const instant = deadlineInstant(deadline);
+  if (instant === null || deadline.date === null) return 'unknown';
+  if (deadline.time) return instant > now.getTime() ? 'future' : 'past';
+  const date = deadline.date.slice(0, 10);
+  const zone = deadline.date.slice(10);
+  const start = Date.parse(`${date}T00:00:00${zone}`);
+  if (!Number.isFinite(start)) return 'unknown';
   if (now.getTime() < start) return 'future';
-  if (now.getTime() > end) return 'past';
+  if (now.getTime() > instant) return 'past';
   return 'unknown';
 }
 
@@ -183,6 +193,7 @@ export function assessTenderStatus(
   if (!lots.size) return { status: 'review', reason: 'delar eller resultat saknas' };
   let unknown = false;
   let future = false;
+  const futureDeadlines: { instant: number; display: string }[] = [];
   for (const lot of lots.values()) {
     if (lot.result === 'closed') continue;
     if (!lot.deadlines.length) {
@@ -190,11 +201,28 @@ export function assessTenderStatus(
       continue;
     }
     const deadlines = lot.deadlines.map((deadline) => deadlineState(deadline, now));
-    if (deadlines.includes('future') && lot.result !== 'unknown') future = true;
+    if (deadlines.includes('future') && lot.result !== 'unknown') {
+      future = true;
+      for (const deadline of lot.deadlines) {
+        const instant = deadlineInstant(deadline);
+        if (deadlineState(deadline, now) === 'future' && instant !== null) {
+          futureDeadlines.push({
+            instant,
+            display: deadline.time ? `${deadline.date} ${deadline.time}` : `${deadline.date} (tid saknas)`,
+          });
+        }
+      }
+    }
     else if (deadlines.includes('future')) unknown = true;
     else if (deadlines.includes('unknown') || lot.result === 'ongoing') unknown = true;
   }
-  if (future && hasCompetition) return { status: 'open', reason: 'minst en del har kommande frist' };
+  if (future && hasCompetition) {
+    const earliest = futureDeadlines.reduce((first, item) => item.instant < first.instant ? item : first);
+    return {
+      status: 'open', reason: 'minst en del har kommande frist',
+      nextDeadline: { instant: new Date(earliest.instant).toISOString(), display: earliest.display },
+    };
+  }
   if (unknown) return { status: 'review', reason: 'frist eller resultat för en del är osäkert' };
   return { status: 'closed', reason: 'samtliga kända delar har avslutats eller passerat fristen' };
 }

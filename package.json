@@ -6,6 +6,7 @@
   "scripts": {
     "fetch": "node --env-file-if-exists=.env src/cli.ts",
     "status": "node --env-file-if-exists=.env src/status.ts",
+    "matches": "node --env-file-if-exists=.env src/matches.ts",
     "backfill:ted": "node --env-file-if-exists=.env src/backfill-ted.ts",
     "backfill:history": "node --env-file-if-exists=.env src/backfill-history.ts",
     "test": "vitest run src --exclude '**/*.integration.test.ts'",

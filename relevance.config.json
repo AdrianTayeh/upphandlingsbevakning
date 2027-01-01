@@ -1,0 +1,28 @@
+{
+  "minimumScore": 1,
+  "cpv": [
+    { "prefix": "72413000", "points": 3, "label": "Utveckling av webbplatser" },
+    { "prefix": "72415000", "points": 2, "label": "Webbhotell" },
+    { "prefix": "72261000", "points": 2, "label": "Programvarusupport" },
+    { "prefix": "72267000", "points": 1, "label": "Programvaruunderhåll" },
+    { "prefix": "726", "points": 2, "label": "IT-support" },
+    { "prefix": "7934", "points": 2, "label": "Reklam och marknadsföring" },
+    { "prefix": "302", "points": -4, "label": "Datorutrustning" },
+    { "prefix": "48", "points": -3, "label": "Programvarupaket" },
+    { "prefix": "721", "points": -3, "label": "Hårdvarukonsultation" }
+  ],
+  "keywords": [
+    { "phrases": ["webb", "website", "web development", "web agency", "web design"], "points": 5, "label": "Webb" },
+    { "phrases": ["intranät", "intranet"], "points": 3, "label": "Intranät" },
+    { "phrases": ["sitevision"], "points": 3, "label": "Sitevision" },
+    { "phrases": ["digitala tjänster", "digital services", "digital partner"], "points": 3, "label": "Digitala tjänster" },
+    { "phrases": ["teknisk support", "it-support", "it support", "technical support", "helpdesk", "help desk"], "points": 4, "label": "Teknisk support" },
+    { "phrases": ["kommunikationsbyrå", "communications agency", "communication agency", "reklambyrå", "advertising agency"], "points": 5, "label": "Kommunikationsbyrå" },
+    { "phrases": ["marknadsföring", "marketing", "reklamtjänster", "advertising services"], "points": 4, "label": "Marknadsföring" },
+    { "phrases": ["hårdvara", "hardware", "serverutrustning"], "points": -6, "label": "Hårdvara" },
+    { "phrases": ["licens", "licence", "license"], "points": -4, "label": "Licenser" },
+    { "phrases": ["verksamhetssystem", "enterprise system", "enterprise resource planning", "erp-system"], "points": -6, "label": "Stora verksamhetssystem" },
+    { "phrases": ["ambulanssystem", "ambulance system", "sectra", "ris/pacs", "lagringssystem", "storage system", "fastighetssystem", "kassasystem", "bibliotekssystem", "kostdatasystem"], "points": -6, "label": "Specialiserade verksamhetssystem" },
+    { "phrases": ["baggage", "bag message"], "points": -6, "label": "Bagagesystem" }
+  ]
+}

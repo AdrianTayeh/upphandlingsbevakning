@@ -31,19 +31,22 @@ it('derives one status from all saved publications without changing the database
   const result = await readTenderStatuses(db, new Date('2027-01-10T12:00:00Z'), async (tender) =>
     tender.noticeType === 'cn-standard'
       ? {
+        descriptions: ['Beskrivning av konkurrensen'],
         lots: [
           { id: 'LOT-0001', deadlines: [{ date: '2027-01-20Z', time: '12:00:00Z' }] },
           { id: 'LOT-0002', deadlines: [{ date: '2027-01-20Z', time: '12:00:00Z' }] },
         ],
         results: [],
       }
-      : { lots: [], results: [{ lotId: 'LOT-0001', outcome: 'selec-w' }] },
+      : { descriptions: ['Beskrivning av resultatet'], lots: [], results: [{ lotId: 'LOT-0001', outcome: 'selec-w' }] },
   async () => {});
   expect(result).toHaveLength(1);
   expect(result[0]).toMatchObject({
     procedureId: 'status-integration',
     publicationNumber: '990002-2027',
-    assessment: { status: 'open' },
+    assessment: { status: 'open', nextDeadline: { instant: '2027-01-20T12:00:00.000Z' } },
+    currentData: { publicationNumber: '990002-2027' },
+    descriptions: ['Beskrivning av konkurrensen'],
   });
   expect(await db.select().from(tenders)).toEqual(before.tenders);
   expect(await db.select().from(publications)).toEqual(before.publications);

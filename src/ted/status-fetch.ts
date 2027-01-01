@@ -34,6 +34,7 @@ export async function fetchStatusXml(
   tender: Tender,
   http: FetchXml = fetch,
   wait: (milliseconds: number) => Promise<void> = sleep,
+  saveXml?: (xml: string) => Promise<void>,
 ): Promise<StatusXml> {
   if (!/^\d+-\d{4}$/.test(tender.publicationNumber)) throw new Error('Ogiltigt TED-publikationsnummer.');
   const url = `https://ted.europa.eu/en/notice/${tender.publicationNumber}/xml`;
@@ -48,7 +49,10 @@ export async function fetchStatusXml(
       continue;
     }
     if (!response.ok) throw new Error(`TED-XML ${tender.publicationNumber}: HTTP ${response.status}.`);
-    return parseStatusXml(await readXml(response), tender);
+    const xml = await readXml(response);
+    const parsed = parseStatusXml(xml, tender);
+    if (saveXml) await saveXml(xml);
+    return parsed;
   }
   throw new Error(`TED-XML ${tender.publicationNumber}: hastighetsgränsen kvarstår.`);
 }

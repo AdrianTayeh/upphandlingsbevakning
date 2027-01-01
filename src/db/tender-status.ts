@@ -6,11 +6,14 @@ import { fetchStatusXml } from '../ted/status-fetch.ts';
 import type { StatusXml } from '../ted/status-xml.ts';
 import type { Database } from './client.ts';
 import { publications, tedHistorySearches, tenders } from './schema.ts';
+import { comparePublicationOrder } from './publication-state.ts';
 
 export interface StoredTenderStatus {
   publicationNumber: string;
   procedureId: string | null;
   assessment: StatusAssessment;
+  currentData: Tender | null;
+  descriptions: string[];
 }
 
 export async function readTenderStatuses(
@@ -25,6 +28,7 @@ export async function readTenderStatuses(
     source: tenders.source,
     procedureId: tenders.procedureId,
     currentPublicationNumber: tenders.currentPublicationNumber,
+    currentData: tenders.currentData,
     data: publications.data,
     search: tedHistorySearches,
   }).from(tenders).leftJoin(publications, eq(tenders.id, publications.tenderId))
@@ -34,6 +38,7 @@ export async function readTenderStatuses(
     publicationNumber: string;
     procedureId: string | null;
     search: typeof tedHistorySearches.$inferSelect | null;
+    currentData: Tender | null;
     history: StatusPublication[];
   }>();
   const total = rows.filter((row) => row.source === 'ted'
@@ -45,6 +50,7 @@ export async function readTenderStatuses(
       publicationNumber: row.currentPublicationNumber,
       procedureId: row.procedureId,
       search: row.search,
+      currentData: row.currentData,
       history: [],
     };
     groups.set(row.id, group);
@@ -71,9 +77,17 @@ export async function readTenderStatuses(
         ? 'unchecked'
         : group.search.reviewReason ? 'active' : null
       : null;
+    const competition = group.history.filter(({ tender, xml }) =>
+      xml && (tender.noticeType === 'cn-standard' || tender.noticeType === 'cn-social'));
+    const eligibleHistory = competition.length ? competition : group.history.filter(({ xml }) => xml !== null);
+    const latest = eligibleHistory.reduce<StatusPublication | undefined>((previous, item) =>
+      !previous || comparePublicationOrder(previous.tender, item.tender).order === 'newer' ? item : previous, undefined);
     return {
       publicationNumber: group.publicationNumber,
       procedureId: group.procedureId,
+      currentData: group.currentData
+        ?? group.history.find(({ tender }) => tender.publicationNumber === group.publicationNumber)?.tender ?? null,
+      descriptions: latest?.xml?.descriptions ?? [],
       assessment: group.source === 'ted'
         ? assessTenderStatus(group.history, now, noCompetitionFound, dpsReview)
         : { status: 'review', reason: 'statusberäkning saknas för källan' },

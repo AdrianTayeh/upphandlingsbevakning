@@ -38,6 +38,7 @@ export interface NoticeResult {
 export interface StatusXml {
   lots: NoticeLot[];
   results: NoticeResult[];
+  descriptions?: string[];
 }
 
 function children(element: Element, uri: string, local: string): Element[] {
@@ -114,11 +115,17 @@ export function parseStatusXml(xml: string, tender: Tender): StatusXml {
     throw new Error(`TED-XML stämmer inte med sparad annons ${tender.publicationNumber}.`);
   }
 
+  const projectDescriptions = (parent: Element): string[] => children(parent, cac, 'ProcurementProject')
+    .flatMap((project) => children(project, cbc, 'Description'))
+    .map((item) => item.text.trim())
+    .filter((text) => text.length > 0);
+  const descriptions = projectDescriptions(root);
   const lots: NoticeLot[] = [];
   for (const lot of children(root, cac, 'ProcurementProjectLot')) {
     const idElement = one(lot, cbc, 'ID');
     const scheme = idElement?.attributes.schemeName;
     if (scheme === 'Lot') {
+      descriptions.push(...projectDescriptions(lot));
       const id = requiredText(lot, cbc, 'ID');
       const process = one(lot, cac, 'TenderingProcess');
       const deadlines: LotDeadline[] = [];
@@ -173,5 +180,5 @@ export function parseStatusXml(xml: string, tender: Tender): StatusXml {
   if (new Set(lots.map((lot) => lot.id)).size !== lots.length) {
     throw new Error('TED-XML innehåller flera delar med samma ID.');
   }
-  return { lots, results };
+  return { lots, results, descriptions: [...new Set(descriptions)] };
 }

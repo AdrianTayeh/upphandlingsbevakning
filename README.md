@@ -10,6 +10,7 @@ npm run fetch -- --days 7
 npm run fetch -- --resume
 npm run backfill:history
 npm run status
+npm run matches
 npm test
 npm run typecheck
 ```
@@ -39,6 +40,12 @@ En resultatpost utan konkurrensannons kräver manuell granskning tills en fullst
 Aktiva DPS utan ansökningsfrist redovisas som en egen grupp med TED-länkar. Systemets slutdatum visas som ej verifierat: resultatannonsens allmänna slutdatum kan gälla ett enskilt kontrakt. Automatisk stängning utifrån ett passerat DPS-slutdatum stöds därför inte förrän datumet kan identifieras säkert.
 
 Status beräknas på nytt vid varje körning och lagras inte i den äldre `tenders.status`-kolumnen. Tidpunkten fryses vid start; frister med tidszon jämförs med den, och en pågående fristdag utan klockslag kräver granskning. XML hämtas med en sekund mellan anrop och begränsade återförsök vid HTTP 429; ett kvarstående fel avbryter utan statusrapport. Kommandot kan därför ta tid och kräver kontakt med TED. Status beror på sparad historik och kan bli fel om en publikation inte har hittats. Det befintliga `fetch`-kommandots utskrift filtreras inte efter status.
+
+`npm run matches` använder samma statusberäkning och visar endast öppna upphandlingar och verifierat aktiva DPS som även klarar relevansfiltret. Varje träff visar poäng, matchande regler, status, frist och TED-länk. Resultaten sorteras efter fallande poäng och sedan närmaste kommande frist på en del som inte stängts av resultatet; saknad frist sorteras sist. Ett fristdatum utan klockslag sorteras efter dagens slut i angiven tidszon. Därefter visas upp till tio bortfiltrerade öppna upphandlingar eller aktiva DPS med högst poäng. Inga databasskrivningar görs.
+
+I [relevance.config.json](relevance.config.json) kan gräns, CPV-prefix, ord och poäng justeras. Varje regel räknas högst en gång per upphandling, även om flera av dess fraser eller CPV-koder matchar; olika regler summeras. Minst en positiv regel och en totalpoäng efter avdrag på minst `minimumScore` krävs. Sökning görs skiftlägesokänsligt i titel och beskrivning. Beskrivningarna kommer från proceduren och delarna i den senast sparade konkurrensannonsen, eller senast sparade resultatannonsen om konkurrensannons saknas; de lagras inte i databasen. Om beskrivning saknas markeras det och titel och CPV poängsätts ändå.
+
+`matches` sparar validerad TED-XML i `.cache/ted-xml/`, som inte versionshanteras. Om reglerna ändras kan kommandot köras igen utan att hämta cachade publikationer på nytt; nya publikationer hämtas från TED. Filerna återvalideras vid läsning och fel rapporteras. För att hämta om en publikation, radera dess namngivna cachefil och kör kommandot igen; cachen har ingen automatisk förfallotid.
 
 För tidigare sparade TED-publikationer kompletterar `npm run backfill:ted` enbart saknade typ- och ansökningsfristfält från samma publikation. Det uppdaterar även motsvarande aktuella upphandlingsbild, skapar inga friständringshändelser och kan köras igen. Befintliga värden behålls; värden som skiljer sig från TED rapporteras och ger felkod 1. Kommandot redovisar antal per annonstyp och hur många publikationer som saknar både anbuds- och ansökningsfrist. Fel vid TED-hämtning avbryter utan databasskrivning.
 

@@ -23,6 +23,15 @@ const lot = (id: string, period: string) => `<a:ProcurementProjectLot><b:ID sche
  <a:TenderingProcess>${period}</a:TenderingProcess></a:ProcurementProjectLot>`;
 
 describe('parseStatusXml', () => {
+  it('reads procedure and lot descriptions without using unrelated description fields', () => {
+    const data = xml('ContractNotice', 'cn-standard', `
+      <a:ProcurementProject><b:Description>Procedurbeskrivning</b:Description></a:ProcurementProject>
+      <a:ProcurementProjectLot><b:ID schemeName="Lot">LOT-0001</b:ID>
+        <a:ProcurementProject><b:Description>Delbeskrivning</b:Description></a:ProcurementProject>
+        <a:TenderingTerms><b:Description>Inte en projektbeskrivning</b:Description></a:TenderingTerms>
+      </a:ProcurementProjectLot>`);
+    expect(parseStatusXml(data, tender('cn-standard')).descriptions).toEqual(['Procedurbeskrivning', 'Delbeskrivning']);
+  });
   it('associates application and tender deadlines with their XML lot, not other EndDate fields', () => {
     const data = xml('ContractNotice', 'cn-standard',
       lot('LOT-0001', '<a:TenderSubmissionDeadlinePeriod><b:EndDate>2027-01-12Z</b:EndDate><b:EndTime>12:00:00Z</b:EndTime></a:TenderSubmissionDeadlinePeriod>')
