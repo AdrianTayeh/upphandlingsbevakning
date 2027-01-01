@@ -179,13 +179,36 @@ describe('fetchTedNotices', () => {
     await expect(fetchTedNotices(publicationWindow, http)).rejects.toThrow('HTTP 400');
   });
 
-  it('surfaces rate limits and network failures', async () => {
-    const rateLimited = vi.fn<TedHttpClient>().mockResolvedValueOnce(new Response(null, { status: 429 }));
-    await expect(fetchTedNotices(publicationWindow, rateLimited)).rejects.toThrow('HTTP 429');
+  it('retries the same page after a rate limit and honors Retry-After', async () => {
+    const http = vi.fn<TedHttpClient>()
+      .mockResolvedValueOnce(page([notice('1-2026')], 1, 'token-1'))
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '3' } }))
+      .mockResolvedValueOnce(page([], 1, 'end'));
+    const wait = vi.fn(async () => {});
+    await expect(fetchTedNotices(publicationWindow, http, wait)).resolves.toHaveLength(1);
+    expect(wait).toHaveBeenCalledWith(3000);
+    expect(http.mock.calls[1]?.[1].body).toBe(http.mock.calls[2]?.[1].body);
+  });
+
+  it('stops after bounded retries and surfaces network failures', async () => {
+    const rateLimited = vi.fn<TedHttpClient>().mockImplementation(async () => new Response(null, { status: 429 }));
+    const wait = vi.fn(async () => {});
+    await expect(fetchTedNotices(publicationWindow, rateLimited, wait)).rejects.toThrow('HTTP 429 efter tre återförsök');
+    expect(rateLimited).toHaveBeenCalledTimes(4);
+    expect(wait.mock.calls).toEqual([[2000], [4000], [8000]]);
     const network = vi.fn<TedHttpClient>().mockRejectedValueOnce(new Error('connection failed'));
     await expect(fetchTedNotices(publicationWindow, network)).rejects.toThrow('Nätverksfel');
   });
 
+  it('does not retry before an excessive Retry-After delay', async () => {
+    const http = vi.fn<TedHttpClient>().mockResolvedValueOnce(new Response(null, {
+      status: 429, headers: { 'Retry-After': '120' },
+    }));
+    const wait = vi.fn(async () => {});
+    await expect(fetchTedNotices(publicationWindow, http, wait)).rejects.toThrow('120');
+    expect(http).toHaveBeenCalledTimes(1);
+    expect(wait).not.toHaveBeenCalled();
+  });
   it('surfaces transport and API timeouts', async () => {
     const transport = vi.fn<TedHttpClient>().mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'));
     await expect(fetchTedNotices(publicationWindow, transport)).rejects.toThrow('tog för lång tid');

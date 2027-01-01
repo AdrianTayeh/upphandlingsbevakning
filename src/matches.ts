@@ -3,6 +3,7 @@ import { createDatabase, databaseUrl } from './db/client.ts';
 import { readTenderStatuses } from './db/tender-status.ts';
 import { rankEligibleTenders, relevanceConfigSchema, type RankedTender } from './relevance.ts';
 import { createStatusXmlCache } from './ted/status-cache.ts';
+import { tedNoticeUrl } from './ted/links.ts';
 
 function printTender(item: RankedTender): void {
   const { status, relevance } = item;
@@ -11,7 +12,7 @@ function printTender(item: RankedTender): void {
   const state = status.assessment.status === 'open' ? 'Öppen' : 'Aktivt DPS — manuell granskning';
   console.log(`\n${relevance.score} poäng | ${state} | ${name.replace(/\s+/g, ' ').trim()}`);
   console.log(`Frist: ${status.assessment.nextDeadline?.display ?? 'saknas eller ej verifierad'}`);
-  console.log(`TED: https://ted.europa.eu/sv/notice/${status.publicationNumber}`);
+  console.log(`TED: ${tedNoticeUrl(status.publicationNumber)}`);
   if (relevance.missingDescription) console.log('Beskrivning saknas i den valda TED-publikationen.');
   if (!relevance.reasons.length) console.log('Inga relevansregler matchade.');
   for (const reason of relevance.reasons) {

@@ -1,6 +1,7 @@
 import { createDatabase, databaseUrl } from './db/client.ts';
 import { readTenderStatuses } from './db/tender-status.ts';
 import { activeDpsReviewReason, type TenderStatus } from './tender-status.ts';
+import { tedNoticeUrl } from './ted/links.ts';
 
 let connection: ReturnType<typeof createDatabase> | undefined;
 try {
@@ -24,7 +25,7 @@ try {
   const activeDps = statuses.filter((item) => item.assessment.reason === activeDpsReviewReason);
   console.log(`Aktivt DPS, ansökningsfrist saknas: ${activeDps.length}`);
   for (const item of activeDps) {
-    console.log(`https://ted.europa.eu/sv/notice/${item.publicationNumber} (systemets slutdatum: ej verifierat)`);
+    console.log(`${tedNoticeUrl(item.publicationNumber)} (systemets slutdatum: ej verifierat)`);
   }
   console.log(`Totalt: ${statuses.length}; bedömningstid: ${now.toISOString()}`);
 } catch (error) {

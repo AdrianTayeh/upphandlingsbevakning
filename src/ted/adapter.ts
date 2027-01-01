@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Tender } from '../tender.ts';
 import { mapTedNotice } from './map.ts';
 import { tedSearchResponseSchema } from './schema.ts';
+import { rateLimitDelay } from './rate-limit.ts';
 
 const endpoint = 'https://api.ted.europa.eu/v3/notices/search';
 const fields = [
@@ -51,9 +53,10 @@ function dateQuery(window: { from: string; through: string }): string {
 export async function fetchTedNotices(
   window: { from: string; through: string },
   http: TedHttpClient = fetch,
+  wait: (milliseconds: number) => Promise<void> = sleep,
 ): Promise<Tender[]> {
   const query = `buyer-country = SWE AND (classification-cpv = 72* OR classification-cpv = 7934*) AND ${dateQuery(window)}`;
-  return searchTed(query, http);
+  return searchTed(query, http, wait);
 }
 
 export async function fetchTedCorrections(
@@ -122,7 +125,11 @@ export async function fetchTedProcedureHistory(
   return notices;
 }
 
-async function searchTed(query: string, http: TedHttpClient): Promise<Tender[]> {
+async function searchTed(
+  query: string,
+  http: TedHttpClient,
+  wait: (milliseconds: number) => Promise<void> = sleep,
+): Promise<Tender[]> {
   const notices: Tender[] = [];
   const seenTokens = new Set<string>();
   const seenPublications = new Set<string>();
@@ -130,27 +137,40 @@ async function searchTed(query: string, http: TedHttpClient): Promise<Tender[]> 
   let expectedCount: number | undefined;
 
   while (true) {
-    const signal = AbortSignal.timeout(30_000);
-    let response: Response;
-    try {
-      response = await http(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query,
-          fields,
-          scope: 'ALL',
-          paginationMode: 'ITERATION',
-          limit: 250,
-          ...(token === undefined ? {} : { iterationNextToken: token }),
-        }),
-        signal,
-      });
-    } catch (error) {
-      const timedOut = signal.aborted || (error instanceof Error && error.name === 'TimeoutError');
-      throw new Error(timedOut ? 'TED-anropet tog för lång tid.' : 'Nätverksfel vid TED-anrop.', { cause: error });
+    let response: Response | undefined;
+    let signal: AbortSignal | undefined;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      signal = AbortSignal.timeout(30_000);
+      try {
+        response = await http(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query,
+            fields,
+            scope: 'ALL',
+            paginationMode: 'ITERATION',
+            limit: 250,
+            ...(token === undefined ? {} : { iterationNextToken: token }),
+          }),
+          signal,
+        });
+      } catch (error) {
+        const timedOut = signal.aborted || (error instanceof Error && error.name === 'TimeoutError');
+        throw new Error(timedOut ? 'TED-anropet tog för lång tid.' : 'Nätverksfel vid TED-anrop.', { cause: error });
+      }
+      if (response.status !== 429 || attempt === 3) break;
+      await response.body?.cancel();
+      const delay = rateLimitDelay(response, attempt);
+      console.error(`TED svarade HTTP 429; försöker igen om ${delay / 1000} sekunder (${attempt + 1}/3).`);
+      await wait(delay);
     }
 
+    if (!response || !signal) throw new Error('TED-anropet gav inget svar.');
+    if (response.status === 429) {
+      await response.body?.cancel();
+      throw new Error('TED-anropet misslyckades med HTTP 429 efter tre återförsök. Vänta och försök igen.');
+    }
     if (!response.ok) {
       throw new Error(`TED-anropet misslyckades med HTTP ${response.status}.`);
     }

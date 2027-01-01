@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Tender } from '../tender.ts';
 import { parseStatusXml, type StatusXml } from './status-xml.ts';
+import { rateLimitDelay } from './rate-limit.ts';
 
 type FetchXml = (url: string, init: RequestInit) => Promise<Response>;
 const maxBytes = 3_000_000;
@@ -41,11 +42,9 @@ export async function fetchStatusXml(
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const response = await http(url, { signal: AbortSignal.timeout(30_000) });
     if (response.status === 429 && attempt < 3) {
-      const retryAfter = response.headers.get('retry-after');
-      const seconds = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : 2 ** (attempt + 1);
-      if (seconds > 60) throw new Error('TED begär längre väntetid än 60 sekunder.');
       await response.body?.cancel();
-      await wait(seconds * 1000);
+      const delay = rateLimitDelay(response, attempt);
+      await wait(delay);
       continue;
     }
     if (!response.ok) throw new Error(`TED-XML ${tender.publicationNumber}: HTTP ${response.status}.`);
